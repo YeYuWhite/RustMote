@@ -26,6 +26,10 @@ pub struct Status {
     pub devices: Vec<(String, String)>,
     pub cable: bool,
     pub last: String,
+    pub guard: String,
+    pub hits: u32,
+    pub seen: u16,
+    pub home_count: u32,
     pub count: u32,
 }
 type Shared = Arc<Mutex<Status>>;
@@ -55,7 +59,7 @@ impl Engine {
                     thread::sleep(D::from_millis(220));
                     let Some(model) = shared.upgrade() else { break };
                     let s = model.lock().unwrap().clone();
-                    let line=format!("connected={} talk={} frames={} sessions={} note={} key={} hid={} last={} battery={:?}",s.connected,s.talking,s.frames,s.count,s.note,s.key,s.hid,s.last,s.battery);
+                    let line=format!("connected={} talk={} frames={} sessions={} note={} key={} hid={} last={} guard={} battery={:?} seen={:04x} home_events={}",s.connected,s.talking,s.frames,s.count,s.note,s.key,s.hid,s.last,s.guard,s.battery,s.seen,s.home_count);
                     if line != prev {
                         let _ = std::fs::write(dir.with_file_name("status.log"), &line);
                         prev = line;
@@ -163,6 +167,7 @@ fn run(rx: Receiver<Cmd>, s: &Shared) {
                     {
                         let mut st = s.lock().unwrap();
                         st.connected = false;
+                        st.guard.clear();
                         st.talking = false;
                         st.level = 0.;
                         st.battery = None;
@@ -213,6 +218,11 @@ fn session(c: &Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String> {
     let mut button = Held::default();
     let mut current = 0;
     let mut source = None;
+    let mut previous = (0, "", Instant::now());
+    let mut wheel = None;
+    let mut repeat_at = Instant::now();
+    let mut guard = None;
+    let mut home_pending = false;
     let mut button_time = Instant::now();
     let mut last_check = Instant::now();
     let opened = last_check;
@@ -239,9 +249,28 @@ fn session(c: &Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String> {
         if !ready && opened.elapsed() > D::from_secs(7) {
             return Err("遥控器无协议响应，请按键唤醒".into());
         }
+        if guard
+            .as_ref()
+            .is_some_and(crate::hotkey::BrowserHome::drain)
+        {
+            let mut st = s.lock().unwrap();
+            st.home_count = st.home_count.saturating_add(1);
+            st.guard = format!("系统浏览器主页热键已收到 {} 次", st.home_count);
+        }
         if current != 0 && button_time.elapsed() > D::from_secs(5) {
             button.release();
             current = 0;
+            home_pending = false;
+            wheel = None;
+            source = None;
+        }
+        if let Some(code) = wheel {
+            if now >= repeat_at {
+                if !crate::hotkey::wheel(code) {
+                    wheel = None;
+                }
+                repeat_at = now + D::from_millis(85);
+            }
         }
         if active && (last.elapsed() > D::from_millis(1500) || started.elapsed() > D::from_secs(90))
         {
@@ -277,7 +306,18 @@ fn session(c: &Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String> {
                 } else {
                     "WinRT HID"
                 };
-                if BUTTONS.iter().any(|b| b.1 == k) && source.is_none() {
+                if k != 0 && !BUTTONS.iter().any(|b| b.1 == k) {
+                    s.lock().unwrap().last = format!("未映射的设备码 0x{k:04X} · {src}");
+                    continue;
+                }
+                if k != 0 && source.is_none() {
+                    if previous.0 == k
+                        && previous.1 != src
+                        && previous.2.elapsed() < D::from_millis(55)
+                    {
+                        continue;
+                    }
+                    previous = (k, src, Instant::now());
                     source = Some(src);
                     s.lock().unwrap().hid = format!("已收到 {src} 报告");
                 }
@@ -292,6 +332,22 @@ fn session(c: &Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String> {
             Packet::State(v) if v.first() == Some(&11) => {
                 if !caps(&v) {
                     return Err("ATVV 格式不支持".into());
+                }
+                if !ready
+                    && c.hid
+                    && c.block_home
+                    && !c.maps[6].trim().is_empty()
+                    && (link.hid_note.contains("已打开")
+                        || link.hid_note.contains("Raw Input 就绪"))
+                {
+                    let result = crate::hotkey::BrowserHome::acquire();
+                    s.lock().unwrap().guard = match result {
+                        Ok(g) => {
+                            guard = Some(g);
+                            "浏览器主页 · 已注册，等待实测".into()
+                        }
+                        Err(e) => e,
+                    };
                 }
                 ready = true;
                 let mut st = s.lock().unwrap();
@@ -337,17 +393,47 @@ fn session(c: &Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String> {
             }
             Packet::Key(k) if c.hid && current != k => {
                 button.release();
+                if home_pending {
+                    home_pending = false;
+                    if k == 0 {
+                        let mut msg = button.press(&c.maps[6]).unwrap_or_else(|e| e);
+                        if !button.release() {
+                            msg = "松键失败".into();
+                        }
+                        s.lock().unwrap().last = format!("主页 · {msg}");
+                    }
+                }
+                wheel = None;
                 current = k;
+                if k == 0 {
+                    source = None;
+                }
                 button_time = Instant::now();
                 if let Some(i) = BUTTONS.iter().position(|b| b.1 == k) {
-                    let msg = if c.maps[i].is_empty() {
+                    let msg = if i == 6
+                        && guard.is_some()
+                        && crate::hotkey::wheel_code(&c.maps[i]).is_none()
+                    {
+                        home_pending = true;
+                        "松开后执行".into()
+                    } else if let Some(code) = crate::hotkey::wheel_code(&c.maps[i]) {
+                        if crate::hotkey::wheel(code) {
+                            wheel = Some(code);
+                            repeat_at = Instant::now() + D::from_millis(350);
+                            "已滚动".into()
+                        } else {
+                            "Windows 未接受滚轮".into()
+                        }
+                    } else if c.maps[i].trim().is_empty() {
                         "已收到，未映射".into()
                     } else {
                         button.press(&c.maps[i]).unwrap_or_else(|e| e)
                     };
                     let mut st = s.lock().unwrap();
 
-                    st.last = format!("{} · {msg}", BUTTONS[i].0);
+                    st.seen |= 1u16 << i;
+                    st.hits = st.hits.saturating_add(1);
+                    st.last = format!("#{}   {} · {msg}", st.hits, BUTTONS[i].0);
                 }
             }
             _ => (),

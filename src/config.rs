@@ -11,8 +11,20 @@ pub struct Config {
     pub delay: u32,
     pub auto: bool,
     pub hid: bool,
-    pub maps: [String; 11],
+    #[serde(deserialize_with = "maps")]
+    pub maps: [String; 14],
+    pub theme: u8,
+    pub accent: u8,
+    pub block_home: bool,
     pub audio_only: bool,
+}
+fn maps<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[String; 14], D::Error> {
+    let v = Vec::<String>::deserialize(d)?;
+    let mut result: [String; 14] = Default::default();
+    for (dst, src) in result.iter_mut().zip(v) {
+        *dst = src;
+    }
+    Ok(result)
 }
 impl Default for Config {
     fn default() -> Self {
@@ -24,6 +36,9 @@ impl Default for Config {
             tap: false,
             delay: 180,
             auto: false,
+            theme: 0,
+            accent: 0,
+            block_home: false,
             hid: false,
             maps: Default::default(),
             audio_only: false,
@@ -61,7 +76,7 @@ impl Config {
             return Err("增益或缓冲超出范围".into());
         }
         for m in &self.maps {
-            if !m.trim().is_empty() {
+            if !m.trim().is_empty() && crate::hotkey::wheel_code(m).is_none() {
                 crate::hotkey::parse(m)?;
             }
         }
@@ -69,6 +84,9 @@ impl Config {
     }
     pub fn save(&self) -> Result<(), String> {
         self.validate()?;
+        self.save_appearance()
+    }
+    pub fn save_appearance(&self) -> Result<(), String> {
         let p = path();
         let tmp = p.with_extension("tmp");
         let save = || -> std::io::Result<()> {
@@ -82,6 +100,17 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn migration() {
+        let c: Config = serde_json::from_str(
+            r#"{"maps":["","","","","","","alt+tab","","","",""],"auto":true}"#,
+        )
+        .unwrap();
+        assert_eq!(c.maps[6], "alt+tab");
+        assert_eq!(c.maps[11], "");
+        assert!(c.auto);
+        assert!(!c.block_home);
+    }
     #[test]
     fn address() {
         assert_eq!(addr("11:22:33:44:55:66").unwrap(), 0x112233445566);

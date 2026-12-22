@@ -5,6 +5,34 @@ use windows_sys::Win32::{
     System::Threading::*,
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
+pub const WHEELS: [(&str, &str); 4] = [
+    ("WHEEL_UP", "滚轮向上"),
+    ("WHEEL_DOWN", "滚轮向下"),
+    ("WHEEL_LEFT", "横滚向左"),
+    ("WHEEL_RIGHT", "横滚向右"),
+];
+pub fn wheel_code(s: &str) -> Option<(u32, i32)> {
+    match s.trim().to_ascii_uppercase().as_str() {
+        "WHEEL_UP" => Some((MOUSEEVENTF_WHEEL, 120)),
+        "WHEEL_DOWN" => Some((MOUSEEVENTF_WHEEL, -120)),
+        "WHEEL_LEFT" => Some((MOUSEEVENTF_HWHEEL, -120)),
+        "WHEEL_RIGHT" => Some((MOUSEEVENTF_HWHEEL, 120)),
+        _ => None,
+    }
+}
+pub fn wheel((flags, d): (u32, i32)) -> bool {
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dwFlags: flags,
+                mouseData: d as u32,
+                ..Default::default()
+            },
+        },
+    };
+    unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) == 1 }
+}
 fn code(s: &str) -> Option<u16> {
     Some(match s {
         "LWIN" | "WIN" => 91,
@@ -193,9 +221,50 @@ impl Drop for Held {
         self.release();
     }
 }
+// Registered on the BLE worker only while the matching remote is online.
+// This consumes the system browser-home command, not the keyboard Home key.
+pub struct BrowserHome(std::marker::PhantomData<std::rc::Rc<()>>);
+impl BrowserHome {
+    const ID: i32 = 0x5B41;
+    pub fn acquire() -> Result<Self, String> {
+        unsafe {
+            if RegisterHotKey(null_mut(), Self::ID, MOD_NOREPEAT, VK_BROWSER_HOME as u32) == 0 {
+                return Err(format!(
+                    "浏览器主页注册失败：{}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+        }
+        Ok(Self(std::marker::PhantomData))
+    }
+    pub fn drain(&self) -> bool {
+        let mut msg = MSG::default();
+        let mut seen = false;
+        unsafe {
+            while PeekMessageW(&mut msg, -1isize as _, WM_HOTKEY, WM_HOTKEY, PM_REMOVE) != 0 {
+                seen |= msg.wParam == Self::ID as usize;
+            }
+        }
+        seen
+    }
+}
+impl Drop for BrowserHome {
+    fn drop(&mut self) {
+        unsafe {
+            UnregisterHotKey(null_mut(), Self::ID);
+        }
+        self.drain();
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn axes() {
+        assert_eq!(wheel_code("wheel_left"), Some((MOUSEEVENTF_HWHEEL, -120)));
+        assert_eq!(wheel_code("WHEEL_DOWN"), Some((MOUSEEVENTF_WHEEL, -120)));
+        assert_eq!(wheel_code("ALT+TAB"), None);
+    }
     #[test]
     fn duplicates() {
         assert_eq!(parse("ctrl + LWIN + Win").unwrap(), vec![162, 91]);

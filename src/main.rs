@@ -40,8 +40,8 @@ fn main() {
     }
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([850., 604.])
-            .with_min_inner_size([760., 540.])
+            .with_inner_size([910., 696.])
+            .with_min_inner_size([800., 590.])
             .with_icon(egui::IconData {
                 rgba: ui::icon(),
                 width: 64,

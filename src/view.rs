@@ -3,11 +3,6 @@ impl eframe::App for App {
         while let Ok(a) = self.rx.try_recv() {
             match a.as_str() {
                 "quit" => self.quit = true,
-                "dictate" => {
-                    self.page = 3;
-                    self.focus_probe = true;
-                    ctx.request_repaint();
-                }
                 "start" => self.apply(true),
                 "stop" => self.e.send(Cmd::Stop),
                 _ => (),
@@ -81,7 +76,7 @@ impl eframe::App for App {
             .exact_size(199.)
             .frame(
                 Frame::new()
-                    .fill(Color32::from_rgb(233, 237, 244))
+                    .fill(tone(root, 0xe9eaef, 0x242427))
                     .inner_margin(14),
             )
             .show_inside(root, |ui| {
@@ -89,7 +84,7 @@ impl eframe::App for App {
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(35., 35.), Sense::hover());
                     let p = ui.painter();
-                    p.rect_filled(r, 10, BLUE);
+                    p.rect_filled(r, 10, accent(ui));
                     for (i, h) in [8., 15., 23., 13., 8.].iter().enumerate() {
                         p.rect_filled(
                             Rect::from_center_size(
@@ -102,10 +97,10 @@ impl eframe::App for App {
                     }
                     ui.label(RichText::new("RustMote").size(21.).strong());
                 });
-                ui.add_space(24.);
+                ui.add_space(25.);
                 for (i, label) in PAGES.iter().enumerate() {
                     let (r, resp) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::click());
+                        ui.allocate_exact_size(vec2(ui.available_width(), 39.), Sense::click());
                     if resp.clicked() {
                         self.page = i
                     }
@@ -116,13 +111,17 @@ impl eframe::App for App {
                             r,
                             10,
                             if sel {
-                                BLUE
+                                accent(ui)
                             } else {
-                                Color32::from_white_alpha(125)
+                                tone(ui, 0xf7f7fa, 0x343438)
                             },
                         );
                     }
-                    let c = if sel { Color32::WHITE } else { INK };
+                    let c = if sel {
+                        Color32::WHITE
+                    } else {
+                        ui.visuals().text_color()
+                    };
                     let center = pos2(r.left() + 22., r.center().y);
                     let line = Stroke::new(1.7_f32, c);
                     match i {
@@ -159,6 +158,10 @@ impl eframe::App for App {
                                 }
                             }
                         }
+                        4 => {
+                            p.circle_stroke(center, 9., line);
+                            p.circle_filled(center, 5., c);
+                        }
                         _ => {
                             p.circle_stroke(center, 9., line);
                             p.circle_filled(center - vec2(0., 4.), 1.3, c);
@@ -175,7 +178,7 @@ impl eframe::App for App {
                 }
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                     ui.add_space(5.);
-                    sub(ui, "RustMote    /    0.1.0");
+                    sub(ui, "RustMote    /    0.2.0");
                     if ui.button("退出程序").clicked() {
                         self.quit = true;
                         ui.ctx().request_repaint();
@@ -190,14 +193,14 @@ impl eframe::App for App {
         CentralPanel::default()
             .frame(
                 Frame::new()
-                    .fill(PAPER)
+                    .fill(tone(root, 0xf5f5f7, 0x1b1b1d))
                     .inner_margin(Margin::symmetric(26, 21)),
             )
             .show_inside(root, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(PAGES[self.page]).size(25.).strong());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if self.page != 0 {
+                        if (1..=3).contains(&self.page) {
                             if action(
                                 ui,
                                 if s.running {
@@ -208,9 +211,8 @@ impl eframe::App for App {
                             ) {
                                 self.apply(s.running)
                             }
-                        } else if ui.button("听写中转").clicked() {
-                            self.page = 3;
-                            self.focus_probe = true;
+                        } else if self.page == 0 && ui.button("外观").clicked() {
+                            self.page = 4;
                         }
                     });
                 });
@@ -226,7 +228,8 @@ impl eframe::App for App {
                         0 => self.dashboard(ui, &s),
                         1 => self.sound(ui),
                         2 => self.mappings(ui, &s),
-                        _ => self.diagnostics(ui, &s),
+                        3 => self.diagnostics(ui, &s),
+                        _ => self.appearance(ui),
                     });
             });
     }

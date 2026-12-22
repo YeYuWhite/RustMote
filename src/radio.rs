@@ -19,7 +19,7 @@ pub enum Packet {
     Key(u16),
     RawKey(u16),
 }
-pub const BUTTONS: [(&str, u16); 11] = [
+pub const BUTTONS: [(&str, u16); 14] = [
     ("上", 0x42),
     ("下", 0x43),
     ("左", 0x44),
@@ -30,7 +30,10 @@ pub const BUTTONS: [(&str, u16); 11] = [
     ("音量 +", 0xe9),
     ("音量 −", 0xea),
     ("静音", 0xe2),
-    ("视频", 0x77),
+    ("YouTube", 0x77),
+    ("Netflix", 0x78),
+    ("电源", 0x19e),
+    ("信号源", 0x189),
 ];
 pub struct Apartment;
 impl Apartment {
