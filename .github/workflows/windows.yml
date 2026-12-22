@@ -1,0 +1,25 @@
+name: Windows build
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt; rustup default stable
+      - run: cargo fmt --check
+      - run: rustfmt --edition 2021 --check src/view.rs
+      - run: cargo test --release --locked
+      - run: cargo clippy --release --locked --all-targets -- -D warnings
+      - name: Portable archive
+        shell: pwsh
+        run: ./package.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RustMote-windows-x64
+          path: dist/RustMote-windows-x64.zip
+          if-no-files-found: error

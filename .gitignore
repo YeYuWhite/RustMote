@@ -1,0 +1,7 @@
+/target
+/dist
+*.log
+*.lnk
+config.json
+*.pdb
+*.tmp
