@@ -5,6 +5,7 @@ mod consumer;
 mod engine;
 mod hotkey;
 mod radio;
+mod startup;
 mod ui;
 use eframe::egui;
 use windows_sys::Win32::{
@@ -34,10 +35,17 @@ fn main() {
             windows_sys::w!("Local\\RustMoteDesktopV1"),
         );
         if h.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
-            ui::restore();
+            if !std::env::args().any(|a| a == "--tray") {
+                ui::restore();
+            }
             return;
         }
     }
+    startup::log(if std::env::args().any(|a| a == "--tray") {
+        "tray launch"
+    } else {
+        "interactive launch"
+    });
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([910., 696.])
@@ -56,6 +64,7 @@ fn main() {
     ) {
         let s: Vec<u16> = format!("启动失败：{e}").encode_utf16().chain([0]).collect();
         unsafe {
+            startup::log("window initialization failed");
             MessageBoxW(
                 std::ptr::null_mut(),
                 s.as_ptr(),

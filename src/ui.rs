@@ -264,7 +264,144 @@ fn device_art(p: &Painter, o: Pos2, tint: Color32) {
         }
     }
 }
+fn chord(key: Key, mut mods: String, m: Modifiers) -> String {
+    for (held, name) in [(m.ctrl, "CTRL"), (m.alt, "ALT"), (m.shift, "SHIFT")] {
+        if held && !mods.contains(name) {
+            if !mods.is_empty() {
+                mods.push_str(" + ")
+            }
+            mods.push_str(name)
+        }
+    }
+    let name = format!("{key:?}").to_ascii_uppercase();
+    let name = name
+        .strip_prefix("ARROW")
+        .or_else(|| name.strip_prefix("NUM"))
+        .unwrap_or(&name);
+    if mods.is_empty() {
+        name.into()
+    } else {
+        format!("{mods} + {name}")
+    }
+}
+#[test]
+fn capture_combinations() {
+    for (key, mods, want) in [
+        (Key::ArrowLeft, "RCTRL", "RCTRL + LEFT"),
+        (Key::Num1, "LWIN", "LWIN + 1"),
+        (Key::F12, "", "F12"),
+        (Key::Tab, "ALT", "ALT + TAB"),
+    ] {
+        let v = chord(key, mods.into(), Modifiers::default());
+        assert_eq!(v, want);
+        assert!(crate::hotkey::parse(&v).is_ok());
+    }
+}
+fn take_binding(input: &mut RawInput, cancel: Rect, held: &str) -> Option<String> {
+    let mut result = None;
+    input.events.retain(|e| {
+        let value = match e {
+            Event::Key {
+                key: Key::Escape,
+                pressed: true,
+                ..
+            } => String::new(),
+            Event::Key {
+                key,
+                pressed: true,
+                repeat: false,
+                modifiers,
+                ..
+            } => chord(*key, held.into(), *modifiers),
+            Event::Copy => chord(Key::C, held.into(), Modifiers::CTRL),
+            Event::Cut => chord(Key::X, held.into(), Modifiers::CTRL),
+            Event::Paste(_) => chord(Key::V, held.into(), Modifiers::CTRL),
+            Event::MouseWheel { delta, .. } if delta.y != 0. => if delta.y > 0. {
+                "WHEEL_UP"
+            } else {
+                "WHEEL_DOWN"
+            }
+            .into(),
+            Event::PointerButton {
+                pos,
+                button,
+                pressed: true,
+                ..
+            } if !cancel.contains(*pos) => match button {
+                PointerButton::Primary => "MOUSE_LEFT",
+                PointerButton::Secondary => "MOUSE_RIGHT",
+                PointerButton::Middle => "MOUSE_MIDDLE",
+                _ => return false,
+            }
+            .into(),
+            Event::Text(_) | Event::Key { pressed: true, .. } | Event::MouseWheel { .. } => {
+                return false
+            }
+            _ => return true,
+        };
+        result.get_or_insert(value);
+        false
+    });
+    result
+}
+#[test]
+fn capture_win_and_ctrl() {
+    let mut input = RawInput::default();
+    input.events.push(Event::Key {
+        key: Key::L,
+        physical_key: Some(Key::L),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::CTRL,
+    });
+    assert_eq!(
+        take_binding(&mut input, Rect::NOTHING, "LWIN").as_deref(),
+        Some("LWIN + CTRL + L")
+    );
+    assert!(input.events.is_empty());
+    input.events.push(Event::Copy);
+    assert_eq!(
+        take_binding(&mut input, Rect::NOTHING, "RCTRL").as_deref(),
+        Some("RCTRL + C")
+    );
+}
+#[test]
+fn mouse_capture() {
+    let mut input = RawInput::default();
+    let cancel = Rect::from_min_size(Pos2::ZERO, vec2(20., 20.));
+    for (button, name) in [
+        (PointerButton::Primary, "MOUSE_LEFT"),
+        (PointerButton::Secondary, "MOUSE_RIGHT"),
+        (PointerButton::Middle, "MOUSE_MIDDLE"),
+    ] {
+        let click = |pos| Event::PointerButton {
+            pos,
+            button,
+            pressed: true,
+            modifiers: Modifiers::default(),
+        };
+        input.events = vec![click(Pos2::ZERO)];
+        assert_eq!(take_binding(&mut input, cancel, ""), None);
+        assert_eq!(input.events.len(), 1);
+        input.events = vec![click(pos2(40., 40.))];
+        assert_eq!(take_binding(&mut input, cancel, "").as_deref(), Some(name));
+        assert!(input.events.is_empty());
+    }
+    for (y, key) in [(1., "WHEEL_UP"), (-1., "WHEEL_DOWN")] {
+        input.events = vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Line,
+            delta: vec2(0., y),
+            phase: TouchPhase::Move,
+            modifiers: Modifiers::default(),
+        }];
+        assert_eq!(take_binding(&mut input, cancel, "").as_deref(), Some(key));
+        assert!(input.events.is_empty());
+    }
+}
 pub struct App {
+    held_mods: String,
+    capture: Option<(usize, std::time::Instant, Rect)>,
+    login: std::io::Result<bool>,
     e: Engine,
     c: Config,
     page: usize,
@@ -281,6 +418,58 @@ pub struct App {
     start_hidden: bool,
 }
 impl App {
+    fn capture_key(&mut self, ctx: &Context, input: &mut RawInput) {
+        let Some((row, start, cancel)) = self.capture else {
+            return;
+        };
+        if self.page != 2
+            || !input.focused
+            || start.elapsed() >= Duration::from_secs(15)
+            || unsafe { GetForegroundWindow() != window() }
+        {
+            self.capture = None;
+            return;
+        }
+        ctx.request_repaint_after(Duration::from_millis(16));
+        let held = crate::hotkey::modifiers();
+        if !held.is_empty() && held.split('+').count() >= self.held_mods.split('+').count() {
+            self.held_mods = held.clone();
+        }
+        if start.elapsed() < Duration::from_millis(220) {
+            input
+                .events
+                .retain(|e| !matches!(e, Event::PointerButton { pressed: true, .. }));
+        }
+        let result = take_binding(
+            input,
+            cancel,
+            if held.is_empty() {
+                &self.held_mods
+            } else {
+                &held
+            },
+        );
+        if result.is_none() && held.is_empty() && !self.held_mods.is_empty() {
+            if crate::hotkey::parse(&self.held_mods).is_ok() {
+                self.c.maps[row] = self.held_mods.clone();
+            }
+            self.capture = None;
+            return;
+        }
+        if let Some(value) = result {
+            self.capture = None;
+            if value.is_empty() {
+                return;
+            }
+            if crate::hotkey::MOUSE.iter().any(|(k, _)| *k == value)
+                || crate::hotkey::parse(&value).is_ok()
+            {
+                self.c.maps[row] = value;
+            } else {
+                self.notice = "暂不支持这个键".into()
+            }
+        }
+    }
     pub fn new(ctx: &Context) -> Self {
         font(ctx);
         let (tx, rx) = channel();
@@ -295,10 +484,20 @@ impl App {
         if trial {
             c.hid = true;
         }
-        if c.auto && c.validate().is_ok() && !trial {
-            e.send(Cmd::Connect(Box::new(c.clone())))
+        if c.auto && !trial {
+            if let Err(err) = c.validate() {
+                notice = err;
+                crate::startup::log("invalid configuration");
+            } else {
+                crate::startup::log("auto connect requested");
+                e.send(Cmd::Connect(Box::new(c.clone())))
+            }
         }
         Self {
+            login: crate::startup::enabled(),
+
+            held_mods: String::new(),
+            capture: None,
             e,
             saved: c.clone(),
             c,
@@ -578,6 +777,24 @@ impl App {
             );
         });
         card(ui, |ui| {
+            match &self.login {
+                Ok(on) => {
+                    let mut checked = *on;
+                    if ui
+                        .checkbox(&mut checked, "登录 Windows 后启动到托盘（立即生效）")
+                        .on_hover_text("仅对当前用户生效，不需要管理员权限")
+                        .changed()
+                    {
+                        match crate::startup::set(checked) {
+                            Ok(v) => self.login = Ok(v),
+                            Err(e) => self.notice = format!("启动项设置失败：{e}"),
+                        }
+                    }
+                }
+                Err(e) => {
+                    ui.label(format!("无法读取启动项：{e}"));
+                }
+            }
             ui.checkbox(&mut self.c.auto, "打开 RustMote 后自动连接");
             sub(ui, "关闭或最小化窗口会收起到系统托盘，双击图标恢复。");
         });
@@ -688,37 +905,14 @@ impl App {
         card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.c.hid, "启用按键映射");
-                if ui
-                    .button("四向滚轮")
-                    .on_hover_text("上下垂直滚动，左右水平滚动")
-                    .clicked()
-                {
-                    self.c.hid = true;
-                    for (i, (key, _)) in crate::hotkey::WHEELS.iter().enumerate() {
-                        self.c.maps[i] = key.to_string();
-                    }
-                }
             });
-            ui.checkbox(&mut self.c.block_home, "映射主页时占用系统浏览器主页键");
-            sub(
-                ui,
-                "会影响其他键盘的浏览器主页键，断开后释放。其余键可能保留原动作。",
-            );
-            if !s.guard.is_empty() {
-                sub(ui, &s.guard)
-            }
-            sub(ui, if s.last.is_empty() { &s.hid } else { &s.last });
         });
         card(ui, |ui| {
-            sub(
-                ui,
-                "绿色键名表示已收到。可选滚轮或填写 ALT + TAB，保存后生效。",
-            );
             for (i, (name, _)) in BUTTONS.iter().enumerate() {
                 let key = &mut self.c.maps[i];
                 ui.horizontal(|ui| {
                     ui.add_sized(
-                        [85., 30.],
+                        [69., 30.],
                         Label::new(RichText::new(*name).color(if s.seen & (1 << i) != 0 {
                             tone(ui, 0x087d46, 0x35d577)
                         } else {
@@ -726,42 +920,61 @@ impl App {
                         })),
                     )
                     .on_hover_text(format!("设备码 0x{:04X}", BUTTONS[i].1));
-                    let label = crate::hotkey::WHEELS
+                    let mouse = crate::hotkey::MOUSE
                         .iter()
                         .find(|(k, _)| key.eq_ignore_ascii_case(k))
                         .map(|(_, n)| *n)
-                        .unwrap_or(if key.is_empty() {
-                            "不映射"
+                        .or(match key.as_str() {
+                            "WHEEL_LEFT" => Some("横滚向左"),
+                            "WHEEL_RIGHT" => Some("横滚向右"),
+                            _ => None,
+                        });
+                    let active = self.capture.is_some_and(|(row, _, _)| row == i);
+                    if ui
+                        .add_sized(
+                            [62., 27.],
+                            Button::new(if self.c.hold[i] { "按住" } else { "单击" }),
+                        )
+                        .clicked()
+                    {
+                        self.c.hold[i] = !self.c.hold[i];
+                    }
+                    if active {
+                        let prompt = if self.held_mods.is_empty() {
+                            "请按键或滚动…".into()
                         } else {
-                            "键盘快捷键"
-                        });
-                    ComboBox::from_id_salt(("binding", i))
-                        .selected_text(label)
-                        .width(130.)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(key, String::new(), "不映射");
-                            for (k, v) in crate::hotkey::WHEELS {
-                                ui.selectable_value(key, k.into(), v);
-                            }
-                            for k in [
-                                "ALT + TAB",
-                                "ENTER",
-                                "ESC",
-                                "SPACE",
-                                "LEFT",
-                                "RIGHT",
-                                "UP",
-                                "DOWN",
-                            ] {
-                                ui.selectable_value(key, k.into(), k);
-                            }
-                        });
-                    ui.add(
-                        TextEdit::singleline(key)
-                            .desired_width(154.)
-                            .hint_text("自定义组合键"),
+                            format!("{} + …", self.held_mods)
+                        };
+                        ui.add_sized(
+                            [204., 27.],
+                            Label::new(RichText::new(prompt).color(accent(ui))),
+                        );
+                    } else if let Some(label) = mouse {
+                        ui.add_sized([204., 27.], Label::new(label));
+                    } else {
+                        ui.add_sized(
+                            [204., 27.],
+                            TextEdit::singleline(key)
+                                .id_salt(("binding", i))
+                                .horizontal_align(Align::Center),
+                        );
+                    }
+                    let response = ui.add_sized(
+                        [56., 27.],
+                        Button::new(if active { "取消" } else { "捕获" }),
                     );
-                    if ui.small_button("清除").clicked() {
+                    if response.clicked() {
+                        response.surrender_focus();
+                        self.notice.clear();
+                        self.held_mods.clear();
+                        self.capture =
+                            (!active).then(|| (i, std::time::Instant::now(), response.rect));
+                    } else if active {
+                        if let Some((_, _, rect)) = &mut self.capture {
+                            *rect = response.rect;
+                        }
+                    }
+                    if !active && !key.is_empty() && ui.small_button("清除").clicked() {
                         key.clear();
                     }
                 });
@@ -770,6 +983,10 @@ impl App {
     }
     fn diagnostics(&mut self, ui: &mut Ui, s: &Status) {
         card(ui, |ui| {
+            ui.checkbox(&mut self.c.block_media, "拦截已映射的返回和音量键")
+                .on_hover_text("包括静音。连接期间也会影响其他键盘上对应的专用键。");
+            ui.checkbox(&mut self.c.block_home, "拦截浏览器主页键")
+                .on_hover_text("连接时也会拦截其他键盘的浏览器主页键");
             title(ui, "已配对蓝牙设备");
             for (name, a) in &s.devices {
                 if ui
@@ -807,7 +1024,7 @@ impl App {
                 ("快捷键", &s.key),
                 ("按键接口", &s.hid),
                 ("最近按键", &s.last),
-                ("主页", &s.guard),
+                ("系统键拦截", &s.guard),
             ] {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(a);

@@ -5,12 +5,31 @@ use windows_sys::Win32::{
     System::Threading::*,
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
-pub const WHEELS: [(&str, &str); 4] = [
+pub const MOUSE: [(&str, &str); 5] = [
     ("WHEEL_UP", "滚轮向上"),
     ("WHEEL_DOWN", "滚轮向下"),
-    ("WHEEL_LEFT", "横滚向左"),
-    ("WHEEL_RIGHT", "横滚向右"),
+    ("MOUSE_LEFT", "鼠标左键"),
+    ("MOUSE_RIGHT", "鼠标右键"),
+    ("MOUSE_MIDDLE", "鼠标中键"),
 ];
+pub fn mouse_button(s: &str) -> Option<(u32, u32)> {
+    Some(match s.trim().to_ascii_uppercase().as_str() {
+        "MOUSE_LEFT" => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+        "MOUSE_RIGHT" => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+        "MOUSE_MIDDLE" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+        _ => return None,
+    })
+}
+#[test]
+fn mouse_pairs() {
+    for (key, _) in MOUSE {
+        assert_ne!(wheel_code(key).is_some(), mouse_button(key).is_some())
+    }
+    assert_eq!(
+        mouse_button("MOUSE_RIGHT"),
+        Some((MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP))
+    );
+}
 pub fn wheel_code(s: &str) -> Option<(u32, i32)> {
     match s.trim().to_ascii_uppercase().as_str() {
         "WHEEL_UP" => Some((MOUSEEVENTF_WHEEL, 120)),
@@ -32,6 +51,22 @@ pub fn wheel((flags, d): (u32, i32)) -> bool {
         },
     };
     unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) == 1 }
+}
+pub fn modifiers() -> String {
+    [
+        (162, "CTRL"),
+        (163, "RCTRL"),
+        (164, "ALT"),
+        (165, "RALT"),
+        (160, "SHIFT"),
+        (161, "RSHIFT"),
+        (91, "LWIN"),
+        (92, "RWIN"),
+    ]
+    .into_iter()
+    .filter_map(|(vk, name)| (unsafe { GetKeyState(vk) } < 0).then_some(name))
+    .collect::<Vec<_>>()
+    .join(" + ")
 }
 fn code(s: &str) -> Option<u16> {
     Some(match s {
@@ -58,6 +93,17 @@ fn code(s: &str) -> Option<u16> {
         "PAGEUP" => 33,
         "PAGEDOWN" => 34,
         "DELETE" => 46,
+        "INSERT" => 45,
+        "COMMA" | "," => 188,
+        "PERIOD" | "." => 190,
+        "MINUS" | "-" => 189,
+        "EQUALS" | "=" | "PLUS" => 187,
+        "SLASH" | "/" => 191,
+        "SEMICOLON" | ";" => 186,
+        "BACKTICK" => 192,
+        "OPENBRACKET" | "[" => 219,
+        "CLOSEBRACKET" | "]" => 221,
+        "QUOTE" => 222,
         s if s.len() == 1 && s.as_bytes()[0].is_ascii_alphanumeric() => s.as_bytes()[0] as u16,
         s if s.starts_with('F') => {
             111 + s[1..]
@@ -76,12 +122,12 @@ pub fn parse(s: &str) -> Result<Vec<u16>, String> {
             out.push(k)
         }
     }
-    if out.len() > 4
+    if out.len() > 5
         || out[..out.len() - 1]
             .iter()
             .any(|k| !matches!(k, 91 | 92 | 160..=165))
     {
-        return Err("最多四个键，主键放在最后".into());
+        return Err("最多五个键，主键放在最后".into());
     }
     Ok(out)
 }
@@ -144,6 +190,14 @@ pub fn context() -> String {
         }
     )
 }
+#[cfg(test)]
+thread_local! {static TEST_KEYS:std::cell::RefCell<Vec<(u16,bool)>>=const{std::cell::RefCell::new(Vec::new())};}
+#[cfg(test)]
+fn send(v: &[u16], release: bool) -> usize {
+    TEST_KEYS.with(|events| events.borrow_mut().extend(v.iter().map(|&k| (k, release))));
+    v.len()
+}
+#[cfg(not(test))]
 fn send(v: &[u16], release: bool) -> usize {
     let events: Vec<INPUT> = v
         .iter()
@@ -173,8 +227,19 @@ fn send(v: &[u16], release: bool) -> usize {
     unsafe { SendInput(events.len() as _, events.as_ptr(), size_of::<INPUT>() as _) as usize }
 }
 #[derive(Default)]
-pub struct Held(Vec<u16>);
+pub struct Held(Vec<u16>, Option<u32>);
 impl Held {
+    pub fn press_mapping(&mut self, s: &str) -> Result<String, String> {
+        if let Some((down, up)) = mouse_button(s) {
+            if !self.release() || !wheel((down, 0)) {
+                return Err("鼠标操作失败".into());
+            }
+            self.1 = Some(up);
+            Ok("已按下鼠标键".into())
+        } else {
+            self.press(s)
+        }
+    }
     pub fn press(&mut self, s: &str) -> Result<String, String> {
         let v = parse(s)?;
         if !self.0.is_empty() {
@@ -206,7 +271,38 @@ impl Held {
         }
         .into())
     }
+    pub fn start_switcher(&mut self) -> Result<String, String> {
+        self.press("ALT + TAB")?;
+        Ok("窗口切换".into())
+    }
+    pub fn switch_step(&mut self, right: bool) -> bool {
+        if self.0.as_slice() != [VK_LMENU, VK_TAB] {
+            return false;
+        }
+        let key = if right { VK_RIGHT } else { VK_LEFT };
+        if (!cfg!(test) && unsafe { GetAsyncKeyState(key as i32) } < 0) || send(&[key], false) != 1
+        {
+            return false;
+        }
+        self.0.push(key);
+        true
+    }
+    pub fn finish_step(&mut self) -> bool {
+        if let [VK_LMENU, VK_TAB, key @ (VK_LEFT | VK_RIGHT)] = self.0.as_slice() {
+            if send(&[*key], true) != 1 {
+                return false;
+            }
+            self.0.pop();
+        }
+        true
+    }
     pub fn release(&mut self) -> bool {
+        if let Some(up) = self.1 {
+            if !wheel((up, 0)) {
+                return false;
+            }
+            self.1 = None;
+        }
         if self.0.is_empty() {
             return true;
         }
@@ -221,44 +317,224 @@ impl Drop for Held {
         self.release();
     }
 }
-// Registered on the BLE worker only while the matching remote is online.
-// This consumes the system browser-home command, not the keyboard Home key.
-pub struct BrowserHome(std::marker::PhantomData<std::rc::Rc<()>>);
-impl BrowserHome {
-    const ID: i32 = 0x5B41;
-    pub fn acquire() -> Result<Self, String> {
-        unsafe {
-            if RegisterHotKey(null_mut(), Self::ID, MOD_NOREPEAT, VK_BROWSER_HOME as u32) == 0 {
-                return Err(format!(
-                    "浏览器主页注册失败：{}",
-                    std::io::Error::last_os_error()
-                ));
+// Each registration belongs to the BLE worker and ends with its session.
+fn default_key(usage: u16, home: bool) -> Option<u16> {
+    Some(match usage {
+        0x223 if home => VK_BROWSER_HOME,
+        0x224 => VK_BROWSER_BACK,
+        0xe9 => VK_VOLUME_UP,
+        0xea => VK_VOLUME_DOWN,
+        0xe2 => VK_VOLUME_MUTE,
+        _ => return None,
+    })
+}
+fn mapped_keys(c: &crate::config::Config) -> impl Iterator<Item = (&'static str, u16)> + '_ {
+    crate::radio::BUTTONS
+        .iter()
+        .zip(&c.maps)
+        .filter_map(|(&(label, usage), binding)| {
+            if !c.hid || binding.trim().is_empty() || (usage != 0x223 && !c.block_media) {
+                return None;
+            }
+            default_key(usage, c.block_home).map(|vk| (label, vk))
+        })
+}
+#[derive(Default)]
+pub struct Guards {
+    alt_home: bool,
+    keys: Vec<u16>,
+    thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+impl Guards {
+    const BASE: i32 = 0x5B00;
+    pub fn acquire(&mut self, c: &crate::config::Config) -> String {
+        let mut active = vec![];
+        let mut failed = vec![];
+        for (label, vk) in mapped_keys(c) {
+            if unsafe {
+                RegisterHotKey(
+                    null_mut(),
+                    Self::BASE + vk as i32,
+                    if vk == VK_BROWSER_HOME {
+                        0
+                    } else {
+                        MOD_NOREPEAT
+                    },
+                    vk as u32,
+                )
+            } == 0
+            {
+                failed.push(format!("{label} ({})", std::io::Error::last_os_error()));
+            } else {
+                self.keys.push(vk);
+                if vk == VK_BROWSER_HOME && modifier_masks(&c.maps[6]).contains(&MOD_ALT) {
+                    self.alt_home =
+                        unsafe { RegisterHotKey(null_mut(), 0x5D01, MOD_ALT, vk as u32) } != 0;
+                    if !self.alt_home {
+                        failed.push("Alt + 主页".into());
+                    }
+                }
+                active.push(label)
             }
         }
-        Ok(Self(std::marker::PhantomData))
+        let mut status = active.join("、");
+        if !failed.is_empty() {
+            status.push_str(&format!("  未拦截：{}", failed.join("、")))
+        }
+        status
     }
-    pub fn drain(&self) -> bool {
+    pub fn covers(&self, usage: u16) -> bool {
+        default_key(usage, true).is_some_and(|vk| self.keys.contains(&vk))
+    }
+    pub fn hold(&self, usage: u16, binding: &str) -> Option<HeldGuard> {
+        HeldGuard::acquire(usage, binding, self.alt_home && usage == 0x223)
+    }
+    pub fn drain(&self) -> u32 {
+        if self.keys.is_empty() {
+            return 0;
+        }
         let mut msg = MSG::default();
-        let mut seen = false;
+        let mut homes = 0;
         unsafe {
             while PeekMessageW(&mut msg, -1isize as _, WM_HOTKEY, WM_HOTKEY, PM_REMOVE) != 0 {
-                seen |= msg.wParam == Self::ID as usize;
+                if (msg.lParam as u32 >> 16) == VK_BROWSER_HOME as u32 {
+                    homes += 1;
+                }
             }
         }
-        seen
+        homes
     }
 }
-impl Drop for BrowserHome {
+impl Drop for Guards {
     fn drop(&mut self) {
-        unsafe {
-            UnregisterHotKey(null_mut(), Self::ID);
+        if self.alt_home {
+            unsafe {
+                UnregisterHotKey(null_mut(), 0x5D01);
+            }
+        }
+        for vk in &self.keys {
+            unsafe {
+                UnregisterHotKey(null_mut(), Self::BASE + *vk as i32);
+            }
         }
         self.drain();
     }
 }
+#[test]
+fn guards_follow_bindings() {
+    let mut c = crate::config::Config {
+        hid: true,
+        block_home: true,
+        ..Default::default()
+    };
+    let keys = |c: &crate::config::Config| mapped_keys(c).map(|(_, v)| v).collect::<Vec<_>>();
+    assert!(keys(&c).is_empty());
+    c.maps.fill("A".into());
+    assert_eq!(
+        keys(&c),
+        [
+            VK_BROWSER_BACK,
+            VK_BROWSER_HOME,
+            VK_VOLUME_UP,
+            VK_VOLUME_DOWN,
+            VK_VOLUME_MUTE
+        ]
+    );
+    c.maps[7].clear();
+    c.block_home = false;
+    assert_eq!(keys(&c), [VK_BROWSER_BACK, VK_VOLUME_DOWN, VK_VOLUME_MUTE]);
+    c.block_media = false;
+    assert!(keys(&c).is_empty());
+    c.block_media = true;
+    c.hid = false;
+    assert!(keys(&c).is_empty());
+}
+// Cover only the modifier combinations generated by the current held action.
+fn modifier_masks(binding: &str) -> Vec<u32> {
+    let mut masks = Vec::new();
+    let mut mask = 0;
+    for key in parse(binding).unwrap_or_default() {
+        let flag = match key {
+            160 | 161 => MOD_SHIFT,
+            162 | 163 => MOD_CONTROL,
+            164 | 165 => MOD_ALT,
+            91 | 92 => MOD_WIN,
+            _ => continue,
+        };
+        if mask & flag == 0 {
+            mask |= flag;
+            masks.push(mask)
+        }
+    }
+    masks
+}
+#[derive(Default)]
+pub struct HeldGuard(Vec<i32>, std::marker::PhantomData<std::rc::Rc<()>>);
+impl HeldGuard {
+    fn acquire(usage: u16, binding: &str, alt_covered: bool) -> Option<Self> {
+        let vk = default_key(usage, true)?;
+        let mut guard = Self::default();
+        for mask in modifier_masks(binding) {
+            if alt_covered && mask == MOD_ALT {
+                continue;
+            }
+            let id = 0x5C00 + mask as i32;
+            if unsafe { RegisterHotKey(null_mut(), id, mask | MOD_NOREPEAT, vk as u32) } == 0 {
+                return None;
+            }
+            guard.0.push(id);
+        }
+        Some(guard)
+    }
+}
+impl Drop for HeldGuard {
+    fn drop(&mut self) {
+        for id in &self.0 {
+            unsafe {
+                UnregisterHotKey(null_mut(), *id);
+            }
+        }
+    }
+}
+#[test]
+fn held_modifiers() {
+    assert_eq!(modifier_masks("alt+tab"), [MOD_ALT]);
+    assert_eq!(
+        modifier_masks("RCTRL+SHIFT+L"),
+        [MOD_CONTROL, MOD_CONTROL | MOD_SHIFT]
+    );
+    assert_eq!(modifier_masks("win+1"), [MOD_WIN]);
+    assert!(modifier_masks("LEFT").is_empty());
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn both_directions_keep_tab_until_release() {
+        TEST_KEYS.with(|events| events.borrow_mut().clear());
+        let mut button = Held(vec![VK_LMENU, VK_TAB], None);
+        for right in [false, true, true] {
+            assert!(button.switch_step(right));
+            assert!(button.finish_step());
+            assert_eq!(button.0, [VK_LMENU, VK_TAB]);
+        }
+        assert!(button.release());
+        TEST_KEYS.with(|events| {
+            assert_eq!(
+                *events.borrow(),
+                [
+                    (VK_LEFT, false),
+                    (VK_LEFT, true),
+                    (VK_RIGHT, false),
+                    (VK_RIGHT, true),
+                    (VK_RIGHT, false),
+                    (VK_RIGHT, true),
+                    (VK_TAB, true),
+                    (VK_LMENU, true)
+                ]
+            )
+        });
+    }
     #[test]
     fn axes() {
         assert_eq!(wheel_code("wheel_left"), Some((MOUSEEVENTF_HWHEEL, -120)));

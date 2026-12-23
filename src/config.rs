@@ -13,9 +13,11 @@ pub struct Config {
     pub hid: bool,
     #[serde(deserialize_with = "maps")]
     pub maps: [String; 14],
+    pub hold: [bool; 14],
     pub theme: u8,
     pub accent: u8,
     pub block_home: bool,
+    pub block_media: bool,
     pub audio_only: bool,
 }
 fn maps<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[String; 14], D::Error> {
@@ -39,8 +41,10 @@ impl Default for Config {
             theme: 0,
             accent: 0,
             block_home: false,
+            block_media: true,
             hid: false,
             maps: Default::default(),
+            hold: std::array::from_fn(|i| i != 6),
             audio_only: false,
         }
     }
@@ -76,7 +80,10 @@ impl Config {
             return Err("增益或缓冲超出范围".into());
         }
         for m in &self.maps {
-            if !m.trim().is_empty() && crate::hotkey::wheel_code(m).is_none() {
+            if !m.trim().is_empty()
+                && crate::hotkey::wheel_code(m).is_none()
+                && crate::hotkey::mouse_button(m).is_none()
+            {
                 crate::hotkey::parse(m)?;
             }
         }
@@ -107,9 +114,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(c.maps[6], "alt+tab");
+        assert!(c.hold[0] && !c.hold[6]);
+        let mut edited = c.clone();
+        edited.hold[0] = false;
+        edited.hold[6] = true;
+        assert_eq!(
+            serde_json::from_str::<Config>(&serde_json::to_string(&edited).unwrap()).unwrap(),
+            edited
+        );
         assert_eq!(c.maps[11], "");
         assert!(c.auto);
         assert!(!c.block_home);
+        assert!(c.block_media);
     }
     #[test]
     fn address() {

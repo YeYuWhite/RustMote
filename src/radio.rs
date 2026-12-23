@@ -35,6 +35,42 @@ pub const BUTTONS: [(&str, u16); 14] = [
     ("电源", 0x19e),
     ("信号源", 0x189),
 ];
+// Some consumer reports carry more than one 16-bit usage. Prefer a direction
+// over Home while both are down, irrespective of slot order.
+pub fn consumer_usage(bytes: &[u8]) -> u16 {
+    let codes = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .copied()
+        .map(u16::from_le_bytes);
+    primary_usage(codes)
+}
+fn primary_usage(codes: impl Iterator<Item = u16>) -> u16 {
+    let mut first = 0;
+    for code in codes {
+        if code == 0 {
+            continue;
+        }
+        if first == 0 {
+            first = code;
+        }
+        if first != 0x223 || matches!(code, 0x44 | 0x45) {
+            return code;
+        }
+    }
+    first
+}
+#[test]
+fn combined_usages() {
+    assert_eq!(consumer_usage(&[35, 2, 68, 0]), 0x44);
+    assert_eq!(consumer_usage(&[35, 2, 69, 0]), 0x45);
+    assert_eq!(consumer_usage(&[0, 0, 35, 2, 69, 0]), 0x45);
+    assert_eq!(primary_usage([0x223, 0x45].into_iter()), 0x45);
+    assert_eq!(consumer_usage(&[69, 0, 35, 2]), 0x45);
+    assert_eq!(consumer_usage(&[35, 2]), 0x223);
+    assert_eq!(consumer_usage(&[0, 0]), 0);
+}
 pub struct Apartment;
 impl Apartment {
     pub fn init() -> Result<Self> {
@@ -180,14 +216,17 @@ fn hid(a: u64, tx: SyncSender<Packet>) -> Result<Option<Hid>> {
             let report = e.ok()?.Report()?;
             let b = bytes(report.Data()?)?;
             let code = match b.as_slice() {
-                [2, lo, hi, ..] => u16::from_le_bytes([*lo, *hi]),
-                [lo, hi] if report.Id()? == 2 => u16::from_le_bytes([*lo, *hi]),
-                _ => report
-                    .ActivatedBooleanControls()?
-                    .into_iter()
-                    .find(|c| c.UsagePage() == Ok(12))
-                    .and_then(|c| c.UsageId().ok())
-                    .unwrap_or_default(),
+                [2, _, _, ..] => consumer_usage(&b[1..]),
+                data if report.Id()? == 2 && data.len() >= 2 && data.len().is_multiple_of(2) => {
+                    consumer_usage(data)
+                }
+                _ => primary_usage(
+                    report
+                        .ActivatedBooleanControls()?
+                        .into_iter()
+                        .filter(|c| c.UsagePage() == Ok(12))
+                        .filter_map(|c| c.UsageId().ok()),
+                ),
             };
             let _ = tx.try_send(Packet::Key(code));
             Ok(())

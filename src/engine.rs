@@ -153,6 +153,7 @@ fn run(rx: Receiver<Cmd>, s: &Shared) {
                 if let Err(e) = c.validate() {
                     s.lock().unwrap().note = e;
                 } else if occupied() {
+                    crate::startup::log("connection blocked: client busy");
                     s.lock().unwrap().note = "旧版仍在运行或占用 8787，请先停止".into();
                 } else {
                     {
@@ -180,6 +181,7 @@ fn run(rx: Receiver<Cmd>, s: &Shared) {
                         }
                         Err(e) => {
                             let mut st = s.lock().unwrap();
+                            crate::startup::log("connection failed; retry in 5s");
                             st.running = true;
                             st.note = format!("{e} · 5 秒后重试");
                             drop(st);
@@ -201,6 +203,39 @@ fn run(rx: Receiver<Cmd>, s: &Shared) {
 fn caps(v: &[u8]) -> bool {
     v.len() >= 7 && v[..3] == [11, 1, 0] && v[3] & 2 != 0 && u16::from_be_bytes([v[5], v[6]]) == 128
 }
+fn switch_binding(c: &Config) -> bool {
+    c.hold[6] && crate::hotkey::parse(&c.maps[6]).is_ok_and(|v| v == [164, 9])
+}
+#[derive(Debug, PartialEq)]
+enum SwitchEvent {
+    Step(bool),
+    Resume,
+    End,
+}
+fn switch_event(k: u16) -> SwitchEvent {
+    match k {
+        0x44 => SwitchEvent::Step(false),
+        0x45 => SwitchEvent::Step(true),
+        0x223 => SwitchEvent::Resume,
+        _ => SwitchEvent::End,
+    }
+}
+#[test]
+fn switch_navigation() {
+    let mut c = Config::default();
+    c.maps[6] = "alt+tab".into();
+    assert!(!switch_binding(&c));
+    c.hold[6] = true;
+    assert!(switch_binding(&c));
+    use SwitchEvent::*;
+    assert_eq!(
+        [0x44, 0x223, 0x45, 0x223, 0].map(switch_event),
+        [Step(false), Resume, Step(true), Resume, End]
+    );
+    assert_eq!(switch_event(0xe9), End);
+    c.maps[6] = "CTRL + TAB".into();
+    assert!(!switch_binding(&c));
+}
 fn session(c: &Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String> {
     let (tx, inbox) = mpsc::sync_channel(128);
     let sink = Sink::open()?;
@@ -215,14 +250,23 @@ fn session(c: &Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String> {
     }
     let mut voice = Held::default();
     let mut decoder = Decoder::default();
+    let mut held_guard = None;
     let mut button = Held::default();
     let mut current = 0;
     let mut source = None;
     let mut previous = (0, "", Instant::now());
     let mut wheel = None;
     let mut repeat_at = Instant::now();
-    let mut guard = None;
-    let mut home_pending = false;
+    let mut guard = crate::hotkey::Guards::default();
+    let mut pending: Option<usize> = None;
+    let switch_enabled = switch_binding(c);
+    let mut switching = false;
+    let mut queued_steps = std::collections::VecDeque::new();
+    // Per-switch counters only: raw reports, WinRT reports, queued and accepted steps.
+    let mut right_stats = [0u32; 4];
+    let diagnostics = std::env::args().any(|a| a == "--diagnostics");
+    let mut trace_remaining = if diagnostics { 80 } else { 0 };
+    let mut step_until = None;
     let mut button_time = Instant::now();
     let mut last_check = Instant::now();
     let opened = last_check;
@@ -249,20 +293,61 @@ fn session(c: &Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String> {
         if !ready && opened.elapsed() > D::from_secs(7) {
             return Err("遥控器无协议响应，请按键唤醒".into());
         }
-        if guard
-            .as_ref()
-            .is_some_and(crate::hotkey::BrowserHome::drain)
-        {
+        let homes = guard.drain();
+        if homes > 0 {
             let mut st = s.lock().unwrap();
-            st.home_count = st.home_count.saturating_add(1);
-            st.guard = format!("系统浏览器主页热键已收到 {} 次", st.home_count);
+            st.home_count = st.home_count.saturating_add(homes);
         }
         if current != 0 && button_time.elapsed() > D::from_secs(5) {
+            right_stats = [0; 4];
+            switching = false;
+            queued_steps.clear();
+            step_until = None;
             button.release();
             current = 0;
-            home_pending = false;
+            held_guard = None;
+            pending = None;
             wheel = None;
             source = None;
+        }
+        // Let Windows process the unmodified consumer key before pressing modifiers.
+        if let Some(i) = pending {
+            if c.hold[i] && button_time.elapsed() >= D::from_millis(75) && held_guard.is_some() {
+                pending = None;
+                let msg = if switching {
+                    let result = button.start_switcher();
+                    switching = result.is_ok();
+                    if !switching {
+                        queued_steps.clear();
+                    }
+                    result
+                } else {
+                    button.press(&c.maps[i])
+                }
+                .unwrap_or_else(|e| e);
+                s.lock().unwrap().last = format!("{} · {msg}", BUTTONS[i].0);
+            }
+        }
+        if switching && pending.is_none() {
+            if step_until.is_some_and(|t| now >= t) && button.finish_step() {
+                step_until = None;
+            }
+            if step_until.is_none() {
+                if let Some(right) = queued_steps.pop_front() {
+                    let ok = button.switch_step(right);
+                    if right && ok {
+                        right_stats[3] += 1;
+                    }
+                    if ok {
+                        step_until = Some(now + D::from_millis(36));
+                    }
+                    s.lock().unwrap().last = format!(
+                        "窗口切换 · {}{}",
+                        if right { "右" } else { "左" },
+                        if ok { "" } else { "发送失败" }
+                    );
+                }
+            }
         }
         if let Some(code) = wheel {
             if now >= repeat_at {
@@ -301,11 +386,25 @@ fn session(c: &Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String> {
         };
         let p = match p {
             Packet::Key(k) | Packet::RawKey(k) if c.hid => {
+                if switching && k == 0x45 {
+                    right_stats[usize::from(matches!(p, Packet::Key(_)))] += 1;
+                }
                 let src = if matches!(p, Packet::RawKey(_)) {
                     "Raw Input"
                 } else {
                     "WinRT HID"
                 };
+                // Bounded remote-only diagnostics before source selection and de-duplication.
+                if switch_enabled
+                    && trace_remaining > 0
+                    && (matches!(k, 0x223 | 0x44 | 0x45 | 0) || switching)
+                {
+                    trace_remaining -= 1;
+                    crate::startup::log(&format!(
+                        "nav +{}ms {src} usage={k:04x} prior={current:04x} switching={switching}",
+                        opened.elapsed().as_millis()
+                    ));
+                }
                 if k != 0 && !BUTTONS.iter().any(|b| b.1 == k) {
                     s.lock().unwrap().last = format!("未映射的设备码 0x{k:04X} · {src}");
                     continue;
@@ -335,23 +434,16 @@ fn session(c: &Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String> {
                 }
                 if !ready
                     && c.hid
-                    && c.block_home
-                    && !c.maps[6].trim().is_empty()
                     && (link.hid_note.contains("已打开")
                         || link.hid_note.contains("Raw Input 就绪"))
                 {
-                    let result = crate::hotkey::BrowserHome::acquire();
-                    s.lock().unwrap().guard = match result {
-                        Ok(g) => {
-                            guard = Some(g);
-                            "浏览器主页 · 已注册，等待实测".into()
-                        }
-                        Err(e) => e,
-                    };
+                    let status = guard.acquire(c);
+                    s.lock().unwrap().guard = status;
                 }
                 ready = true;
                 let mut st = s.lock().unwrap();
                 st.connected = true;
+                crate::startup::log("connected");
                 st.note = "已连接".into();
             }
             Packet::State(v) if v.first() == Some(&4) && ready && !active => {
@@ -392,15 +484,63 @@ fn session(c: &Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String> {
                 release_at = Some(Instant::now() + D::from_millis(120));
             }
             Packet::Key(k) if c.hid && current != k => {
+                if switching {
+                    match switch_event(k) {
+                        SwitchEvent::Step(right) => {
+                            current = k;
+                            if pending.is_none() {
+                                button_time = Instant::now();
+                            }
+                            let ok = queued_steps.len() < 16;
+                            if ok {
+                                queued_steps.push_back(right);
+                                if right {
+                                    right_stats[2] += 1;
+                                }
+                            }
+                            let i = if right { 3 } else { 2 };
+                            let mut st = s.lock().unwrap();
+                            st.seen |= 1 << i;
+                            st.hits = st.hits.saturating_add(1);
+                            st.last = format!(
+                                "窗口切换 · {}{}",
+                                BUTTONS[i].0,
+                                if ok { "" } else { "失败" }
+                            );
+                            continue;
+                        }
+                        SwitchEvent::Resume => {
+                            current = k;
+                            continue;
+                        }
+                        SwitchEvent::End => {
+                            switching = false;
+                            queued_steps.clear();
+                            step_until = None;
+                        }
+                    }
+                }
                 button.release();
-                if home_pending {
-                    home_pending = false;
+                held_guard = None;
+                if switch_enabled
+                    && matches!(current, 0x223 | 0x44 | 0x45)
+                    && (current == 0x223 || right_stats != [0; 4])
+                {
+                    let [raw, hid, queued, sent] = right_stats;
+                    if diagnostics {
+                        crate::startup::log(&format!(
+                            "switch right raw={raw} hid={hid} queued={queued} accepted={sent}"
+                        ));
+                    }
+                    right_stats = [0; 4];
+                }
+                if let Some(i) = pending.take() {
                     if k == 0 {
-                        let mut msg = button.press(&c.maps[6]).unwrap_or_else(|e| e);
+                        let mut msg = button.press(&c.maps[i]).unwrap_or_else(|e| e);
                         if !button.release() {
                             msg = "松键失败".into();
                         }
-                        s.lock().unwrap().last = format!("主页 · {msg}");
+                        s.lock().unwrap().last = format!("{} · {msg}", BUTTONS[i].0);
                     }
                 }
                 wheel = None;
@@ -410,15 +550,29 @@ fn session(c: &Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String> {
                 }
                 button_time = Instant::now();
                 if let Some(i) = BUTTONS.iter().position(|b| b.1 == k) {
-                    let msg = if i == 6
-                        && guard.is_some()
+                    let msg = if guard.covers(k)
                         && crate::hotkey::wheel_code(&c.maps[i]).is_none()
+                        && crate::hotkey::mouse_button(&c.maps[i]).is_none()
                     {
-                        home_pending = true;
-                        "松开后执行".into()
+                        pending = Some(i);
+                        if c.hold[i] {
+                            held_guard = guard.hold(k, &c.maps[i]);
+                        }
+                        switching = i == 6 && switch_enabled && held_guard.is_some();
+                        if held_guard.is_some() {
+                            "准备按住".into()
+                        } else {
+                            "松开后执行".into()
+                        }
+                    } else if i == 6 && switch_enabled {
+                        let result = button.start_switcher();
+                        switching = result.is_ok();
+                        result.unwrap_or_else(|e| e)
                     } else if let Some(code) = crate::hotkey::wheel_code(&c.maps[i]) {
                         if crate::hotkey::wheel(code) {
-                            wheel = Some(code);
+                            if c.hold[i] {
+                                wheel = Some(code);
+                            }
                             repeat_at = Instant::now() + D::from_millis(350);
                             "已滚动".into()
                         } else {
@@ -427,7 +581,12 @@ fn session(c: &Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String> {
                     } else if c.maps[i].trim().is_empty() {
                         "已收到，未映射".into()
                     } else {
-                        button.press(&c.maps[i]).unwrap_or_else(|e| e)
+                        let result = button.press_mapping(&c.maps[i]);
+                        if !c.hold[i] && !button.release() {
+                            "松键失败".into()
+                        } else {
+                            result.unwrap_or_else(|e| e)
+                        }
                     };
                     let mut st = s.lock().unwrap();
 

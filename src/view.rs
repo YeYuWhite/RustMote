@@ -1,4 +1,7 @@
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &Context, input: &mut RawInput) {
+        self.capture_key(ctx, input);
+    }
     fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         while let Ok(a) = self.rx.try_recv() {
             match a.as_str() {
@@ -95,7 +98,8 @@ impl eframe::App for App {
                             Color32::WHITE,
                         );
                     }
-                    ui.label(RichText::new("RustMote").size(21.).strong());
+                    ui.label(RichText::new("RustMote").size(21.).strong())
+                        .on_hover_text(concat!("RustMote v", env!("CARGO_PKG_VERSION")));
                 });
                 ui.add_space(25.);
                 for (i, label) in PAGES.iter().enumerate() {
@@ -177,17 +181,82 @@ impl eframe::App for App {
                     );
                 }
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-                    ui.add_space(5.);
-                    sub(ui, "RustMote    /    0.2.0");
-                    if ui.button("退出程序").clicked() {
-                        self.quit = true;
-                        ui.ctx().request_repaint();
-                    }
-                    if self.tray.is_some() && ui.button("收起到托盘").clicked() {
-                        unsafe {
-                            ShowWindow(window(), SW_HIDE);
+                    ui.add_space(3.);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.;
+                        for (exit, label) in [(false, "收起"), (true, "退出")] {
+                            if !exit && self.tray.is_none() {
+                                continue;
+                            }
+                            let (r, response) =
+                                ui.allocate_exact_size(vec2(82., 34.), Sense::click());
+                            let response = response.on_hover_text(if exit {
+                                "退出 RustMote"
+                            } else {
+                                "收起到系统托盘"
+                            });
+                            let p = ui.painter();
+                            let hovered = response.hovered() || response.has_focus();
+                            if hovered {
+                                p.rect_filled(r, 8, ui.visuals().widgets.hovered.weak_bg_fill);
+                            }
+                            let ink = if hovered && exit {
+                                tone(ui, 0xc5332a, 0xff756b)
+                            } else if hovered {
+                                ui.visuals().text_color()
+                            } else {
+                                tone(ui, 0x585960, 0xb5b5bc)
+                            };
+                            let o = r.center() - vec2(20., 0.);
+                            let stroke = Stroke::new(1.45_f32, ink);
+                            if exit {
+                                p.add(Shape::line(
+                                    (0..=24)
+                                        .map(|i| {
+                                            let a = -1.0 + i as f32 * 5.14 / 24.;
+                                            o + vec2(a.cos(), a.sin()) * 6.4
+                                        })
+                                        .collect(),
+                                    stroke,
+                                ));
+                                p.line_segment([o - vec2(0., 8.), o - vec2(0., 1.)], stroke);
+                            } else {
+                                p.line_segment([o - vec2(0., 7.), o + vec2(0., 2.)], stroke);
+                                p.add(Shape::line(
+                                    vec![o + vec2(-4., -2.), o + vec2(0., 2.), o + vec2(4., -2.)],
+                                    stroke,
+                                ));
+                                p.add(Shape::line(
+                                    vec![
+                                        o + vec2(-7., 2.),
+                                        o + vec2(-7., 6.),
+                                        o + vec2(7., 6.),
+                                        o + vec2(7., 2.),
+                                    ],
+                                    stroke,
+                                ));
+                            }
+                            p.text(
+                                r.center() + vec2(9., 0.),
+                                Align2::CENTER_CENTER,
+                                label,
+                                FontId::proportional(14.),
+                                ink,
+                            );
+                            if response.clicked() {
+                                if exit {
+                                    self.quit = true;
+                                    ui.ctx().request_repaint();
+                                } else {
+                                    unsafe {
+                                        ShowWindow(window(), SW_HIDE);
+                                    }
+                                }
+                            }
                         }
-                    }
+                    });
+                    ui.add_space(6.);
+                    ui.separator();
                 });
             });
         CentralPanel::default()

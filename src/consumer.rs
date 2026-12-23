@@ -114,7 +114,7 @@ unsafe fn read(handle: isize, ident: &str, tx: &SyncSender<Packet>) {
     }
     for b in data[8..].chunks_exact(width).take(total) {
         if b[0] == 2 {
-            let _ = tx.try_send(Packet::RawKey(u16::from_le_bytes([b[1], b[2]])));
+            let _ = tx.try_send(Packet::RawKey(crate::radio::consumer_usage(&b[1..])));
         }
     }
 }
