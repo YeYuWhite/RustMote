@@ -29,7 +29,6 @@ pub struct Status {
     pub guard: String,
     pub hits: u32,
     pub seen: u16,
-    pub report: (u64, u16),
     pub home_count: u32,
     pub count: u32,
 }
@@ -387,10 +386,6 @@ fn session(c: &Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String> {
         };
         let p = match p {
             Packet::Key(k) | Packet::RawKey(k) if c.hid => {
-                if k != 0 {
-                    let mut st = s.lock().unwrap();
-                    st.report = (st.report.0.wrapping_add(1), k);
-                }
                 let k = c.usage(k);
                 if switching && k == 0x45 {
                     right_stats[usize::from(matches!(p, Packet::Key(_)))] += 1;

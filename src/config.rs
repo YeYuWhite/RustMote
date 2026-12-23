@@ -71,7 +71,7 @@ pub fn path() -> PathBuf {
 impl Config {
     pub fn usage(&self, code: u16) -> u16 {
         if code != 0
-            && self.source_usage == Some(code)
+            && (code == 0x0089 || self.source_usage == Some(code))
             && !crate::radio::BUTTONS.iter().any(|b| b.1 == code)
         {
             0x189
@@ -147,6 +147,10 @@ mod tests {
     use super::*;
     #[test]
     fn source_alias() {
+        let fresh = Config::default();
+        for code in [0x0089, 0x0189] {
+            assert_eq!(fresh.usage(code), crate::radio::BUTTONS[13].1);
+        }
         let mut c = Config {
             source_usage: Some(0x82),
             ..Default::default()

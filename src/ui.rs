@@ -558,8 +558,6 @@ impl AudioPanel {
 }
 pub struct App {
     audio_panel: AudioPanel,
-    learn: Option<(u64, std::time::Instant)>,
-    source_note: String,
     held_mods: String,
     capture: Option<(usize, std::time::Instant, Rect)>,
     login: std::io::Result<bool>,
@@ -657,8 +655,6 @@ impl App {
         Self {
             login: crate::startup::enabled(),
             audio_panel: AudioPanel::default(),
-            learn: None,
-            source_note: String::new(),
 
             held_mods: String::new(),
             capture: None,
@@ -1057,22 +1053,6 @@ impl App {
         }
     }
     fn mappings(&mut self, ui: &mut Ui, s: &Status) {
-        if let Some((seq, time)) = self.learn {
-            ui.ctx().request_repaint_after(Duration::from_millis(100));
-            let code = s.report.1;
-            if !s.connected || time.elapsed() > Duration::from_secs(8) {
-                self.learn = None;
-                self.source_note = "未收到蓝牙按键报告，请确认信号源键是否设置为红外控制。".into();
-            } else if seq != s.report.0 {
-                self.learn = None;
-                self.source_note = if let Some((name, _)) = BUTTONS.iter().find(|b| b.1 == code) {
-                    format!("收到{name} · 0x{code:04X}，未修改键码")
-                } else {
-                    self.c.source_usage = Some(code);
-                    format!("已识别 0x{code:04X}，请保存并重连")
-                };
-            }
-        }
         card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.c.hid, "启用按键映射");
@@ -1100,7 +1080,11 @@ impl App {
                             ui.visuals().text_color()
                         })),
                     )
-                    .on_hover_text(format!("设备码 0x{:04X}", BUTTONS[i].1));
+                    .on_hover_text(if i == 13 {
+                        "设备码 0x0089 / 0x0189".into()
+                    } else {
+                        format!("设备码 0x{:04X}", BUTTONS[i].1)
+                    });
                     let mouse = crate::hotkey::MOUSE
                         .iter()
                         .find(|(k, _)| key.eq_ignore_ascii_case(k))
@@ -1159,41 +1143,6 @@ impl App {
                         key.clear();
                     }
                 });
-                if i == 13 {
-                    ui.horizontal_wrapped(|ui| {
-                        if ui
-                            .add_enabled(
-                                s.connected && self.saved.hid,
-                                Button::new(if self.learn.is_some() {
-                                    "取消识别"
-                                } else {
-                                    "识别信号源键"
-                                }),
-                            )
-                            .on_disabled_hover_text("请先启用按键映射并连接")
-                            .clicked()
-                        {
-                            self.learn = if self.learn.is_some() {
-                                None
-                            } else {
-                                Some((s.report.0, std::time::Instant::now()))
-                            };
-                            self.source_note.clear();
-                            self.capture = None;
-                        }
-                        if self.c.source_usage.is_some() && ui.small_button("重置键码").clicked()
-                        {
-                            self.c.source_usage = None;
-                            self.learn = None;
-                            self.source_note.clear();
-                        }
-                        if self.learn.is_some() {
-                            sub(ui, "请在 8 秒内按一下遥控器的信号源键");
-                        } else if !self.source_note.is_empty() {
-                            sub(ui, &self.source_note);
-                        }
-                    });
-                }
             }
         });
     }
