@@ -1,17 +1,9 @@
-use crate::{
-    config::Config,
-    engine::{Cmd, Engine, Status},
-    radio::BUTTONS,
-};
+use crate::{config::Config, engine::Status, radio::BUTTONS};
 use eframe::egui::*;
 include!("view.rs");
 use std::{
-    sync::mpsc::{channel, Receiver, Sender},
+    sync::mpsc::{channel, Receiver},
     time::Duration,
-};
-use tray_icon::{
-    menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
-    TrayIcon, TrayIconBuilder, TrayIconEvent,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 const PAGES: [&str; 5] = ["概览", "语音与音频", "按键映射", "设备与诊断", "外观"];
@@ -64,40 +56,6 @@ pub fn restore() {
             SetForegroundWindow(w);
         }
     }
-}
-fn tray(ctx: &Context, tx: Sender<String>) -> Result<TrayIcon, Box<dyn std::error::Error>> {
-    let m = Menu::new();
-    for (id, label) in [
-        ("show", "打开 RustMote"),
-        ("start", "连接遥控器"),
-        ("stop", "断开连接"),
-        ("quit", "退出 RustMote"),
-    ] {
-        if id == "quit" {
-            m.append(&PredefinedMenuItem::separator())?;
-        }
-        m.append(&MenuItem::with_id(id, label, true, None))?;
-    }
-    let tray = TrayIconBuilder::new()
-        .with_tooltip("RustMote · 无线遥控麦")
-        .with_icon(tray_icon::Icon::from_rgba(icon(), 64, 64)?)
-        .with_menu(Box::new(m))
-        .with_menu_on_left_click(false)
-        .build()?;
-    TrayIconEvent::set_event_handler(Some(|ev| {
-        if matches!(ev, TrayIconEvent::DoubleClick { .. }) {
-            restore()
-        }
-    }));
-    let cx = ctx.clone();
-    MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
-        if matches!(e.id.0.as_str(), "show" | "quit") {
-            restore()
-        }
-        let _ = tx.send(e.id.0);
-        cx.request_repaint();
-    }));
-    Ok(tray)
 }
 fn font(ctx: &Context) {
     let mut f = FontDefinitions::default();
@@ -451,7 +409,7 @@ impl AudioPanel {
             );
         }
         if output != saved {
-            sub(ui, "保存并重连后更换输出设备。");
+            sub(ui, "保存并应用后更换输出设备。");
         }
         ui.horizontal_wrapped(|ui| {
             ui.label("虚拟麦克风");
@@ -561,20 +519,17 @@ pub struct App {
     held_mods: String,
     capture: Option<(usize, std::time::Instant, Rect)>,
     login: std::io::Result<bool>,
-    e: Engine,
+    status: Status,
+    poll: std::time::Instant,
     c: Config,
     page: usize,
-    tray: Option<TrayIcon>,
-    rx: Receiver<String>,
     notice: String,
     history: [f32; 62],
     quit: bool,
     first: bool,
     device_name: String,
-    restoring: bool,
-    saved: Config,
 
-    start_hidden: bool,
+    saved: Config,
 }
 impl App {
     fn capture_key(&mut self, ctx: &Context, input: &mut RawInput) {
@@ -631,47 +586,33 @@ impl App {
     }
     pub fn new(ctx: &Context) -> Self {
         font(ctx);
-        let (tx, rx) = channel();
-        let mut notice = String::new();
-        let tray = tray(ctx, tx)
-            .map_err(|e| notice = format!("托盘不可用：{e}"))
-            .ok();
-        let mut c = Config::read();
+        let c = Config::read();
         style(ctx, &c);
-        let e = Engine::new();
-        let trial = std::env::args().any(|a| a == "--trial");
-        if trial {
-            c.hid = true;
-        }
-        if c.auto && !trial {
-            if let Err(err) = c.validate() {
-                notice = err;
-                crate::startup::log("invalid configuration");
-            } else {
-                crate::startup::log("auto connect requested");
-                e.send(Cmd::Connect(Box::new(c.clone())))
-            }
-        }
         Self {
             login: crate::startup::enabled(),
             audio_panel: AudioPanel::default(),
 
             held_mods: String::new(),
             capture: None,
-            e,
+            status: Status::default(),
+            poll: std::time::Instant::now() - Duration::from_secs(2),
             saved: c.clone(),
             c,
             page: 0,
-            tray,
-            rx,
-            notice,
+            notice: String::new(),
             history: [0.; 62],
             quit: false,
             first: true,
             device_name: "Chromecast Remote".into(),
-            restoring: false,
-
-            start_hidden: std::env::args().any(|a| a == "--tray"),
+        }
+    }
+    fn command(&mut self, op: u8) {
+        match crate::ipc::request(op) {
+            Ok(s) => {
+                self.status = s;
+                self.poll = std::time::Instant::now() - Duration::from_secs(1);
+            }
+            Err(e) => self.notice = format!("后台通信失败：{e}"),
         }
     }
     fn apply(&mut self, connect: bool) {
@@ -685,7 +626,7 @@ impl App {
                 }
                 .into();
                 if connect {
-                    self.e.send(Cmd::Connect(Box::new(self.c.clone())))
+                    self.command(b'C')
                 }
             }
             Err(e) => self.notice = e,
@@ -785,8 +726,8 @@ impl App {
             .clicked()
         {
             if s.running {
-                self.e.send(Cmd::Stop);
-                self.notice.clear()
+                self.notice.clear();
+                self.command(b'D')
             } else {
                 self.apply(true)
             }
@@ -932,7 +873,7 @@ impl App {
                 Ok(on) => {
                     let mut checked = *on;
                     if ui
-                        .checkbox(&mut checked, "登录 Windows 后启动到托盘（立即生效）")
+                        .checkbox(&mut checked, "登录 Windows 后在后台运行（立即生效）")
                         .on_hover_text("仅对当前用户生效，不需要管理员权限")
                         .changed()
                     {
@@ -946,8 +887,14 @@ impl App {
                     ui.label(format!("无法读取启动项：{e}"));
                 }
             }
-            ui.checkbox(&mut self.c.auto, "打开 RustMote 后自动连接");
-            sub(ui, "关闭或最小化窗口会收起到系统托盘，双击图标恢复。");
+            ui.checkbox(&mut self.c.auto, "后台启动后自动连接");
+            if ui.button("添加到开始菜单").clicked() {
+                self.notice = match crate::startup::shortcut() {
+                    Ok(()) => "已添加，可在开始菜单搜索 RustMote".into(),
+                    Err(e) => e.to_string(),
+                };
+            }
+            sub(ui, "关闭设置后后台继续运行。再次打开 RustMote 即可设置。");
         });
     }
     fn appearance(&mut self, ui: &mut Ui) {
@@ -1174,7 +1121,7 @@ impl App {
                     .clicked()
                 {
                     self.first = true;
-                    self.e.send(Cmd::Scan)
+                    self.command(b'R')
                 }
             });
             sub(

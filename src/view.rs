@@ -6,50 +6,23 @@ impl eframe::App for App {
         if self.page != 1 || !ctx.input(|i| i.focused) {
             self.audio_panel.meter = None;
         }
-        while let Ok(a) = self.rx.try_recv() {
-            match a.as_str() {
-                "quit" => self.quit = true,
-                "start" => self.apply(true),
-                "stop" => self.e.send(Cmd::Stop),
-                _ => (),
-            }
-        }
         if self.quit {
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return;
         }
-        let (close, min) = ctx.input(|i| {
-            (
-                i.viewport().close_requested(),
-                i.viewport().minimized == Some(true),
-            )
-        });
-        if self.tray.is_some() {
-            if self.start_hidden {
-                self.start_hidden = false;
-                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-            }
-            if close {
-                ctx.send_viewport_cmd(ViewportCommand::CancelClose)
-            }
-            if (close || min) && !self.restoring {
-                unsafe {
-                    let h = window();
-                    if !h.is_null() {
-                        if IsIconic(h) != 0 {
-                            ShowWindow(h, SW_SHOWNOACTIVATE);
-                        }
-                        ShowWindow(h, SW_HIDE);
-                        self.restoring = true;
-                    }
+        let period = Duration::from_millis(if self.status.talking { 32 } else { 300 });
+        if self.poll.elapsed() >= period {
+            self.poll = std::time::Instant::now();
+            match crate::ipc::request(b'S') {
+                Ok(s) => self.status = s,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                    return;
                 }
-            }
-            if !min && !close {
-                self.restoring = false;
+                Err(e) => self.notice = format!("后台通信失败：{e}"),
             }
         }
-
-        let s = self.e.status();
+        let s = &self.status;
         if self.notice == "正在应用设置…" && (!s.note.is_empty() || s.running) {
             self.notice.clear();
         }
@@ -60,15 +33,12 @@ impl eframe::App for App {
             }) {
                 self.c.address = a.clone();
                 self.device_name = n.clone();
-                if std::env::args().any(|x| x == "--trial") {
-                    self.e.send(Cmd::Connect(Box::new(self.c.clone())));
-                }
             }
             self.first = false;
         }
     }
     fn ui(&mut self, root: &mut Ui, _: &mut eframe::Frame) {
-        let s = self.e.status();
+        let s = self.status.clone();
         if s.talking {
             self.history.rotate_left(1);
             self.history[61] = s.level;
@@ -184,80 +154,23 @@ impl eframe::App for App {
                     );
                 }
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-                    ui.add_space(3.);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 5.;
-                        for (exit, label) in [(false, "收起"), (true, "退出")] {
-                            if !exit && self.tray.is_none() {
-                                continue;
+                    ui.add_space(4.);
+                    if ui
+                        .add_sized(
+                            [ui.available_width(), 34.],
+                            Button::new("退出 RustMote").frame(false),
+                        )
+                        .on_hover_text("断开遥控器并退出后台")
+                        .clicked()
+                    {
+                        match crate::ipc::request(b'Q') {
+                            Ok(_) => {
+                                self.quit = true;
+                                ui.ctx().request_repaint();
                             }
-                            let (r, response) =
-                                ui.allocate_exact_size(vec2(82., 34.), Sense::click());
-                            let response = response.on_hover_text(if exit {
-                                "退出 RustMote"
-                            } else {
-                                "收起到系统托盘"
-                            });
-                            let p = ui.painter();
-                            let hovered = response.hovered() || response.has_focus();
-                            if hovered {
-                                p.rect_filled(r, 8, ui.visuals().widgets.hovered.weak_bg_fill);
-                            }
-                            let ink = if hovered && exit {
-                                tone(ui, 0xc5332a, 0xff756b)
-                            } else if hovered {
-                                ui.visuals().text_color()
-                            } else {
-                                tone(ui, 0x585960, 0xb5b5bc)
-                            };
-                            let o = r.center() - vec2(20., 0.);
-                            let stroke = Stroke::new(1.45_f32, ink);
-                            if exit {
-                                p.add(Shape::line(
-                                    (0..=24)
-                                        .map(|i| {
-                                            let a = -1.0 + i as f32 * 5.14 / 24.;
-                                            o + vec2(a.cos(), a.sin()) * 6.4
-                                        })
-                                        .collect(),
-                                    stroke,
-                                ));
-                                p.line_segment([o - vec2(0., 8.), o - vec2(0., 1.)], stroke);
-                            } else {
-                                p.line_segment([o - vec2(0., 7.), o + vec2(0., 2.)], stroke);
-                                p.add(Shape::line(
-                                    vec![o + vec2(-4., -2.), o + vec2(0., 2.), o + vec2(4., -2.)],
-                                    stroke,
-                                ));
-                                p.add(Shape::line(
-                                    vec![
-                                        o + vec2(-7., 2.),
-                                        o + vec2(-7., 6.),
-                                        o + vec2(7., 6.),
-                                        o + vec2(7., 2.),
-                                    ],
-                                    stroke,
-                                ));
-                            }
-                            p.text(
-                                r.center() + vec2(9., 0.),
-                                Align2::CENTER_CENTER,
-                                label,
-                                FontId::proportional(14.),
-                                ink,
-                            );
-                            if response.clicked() {
-                                if exit {
-                                    self.quit = true;
-                                    ui.ctx().request_repaint();
-                                } else {
-                                    unsafe {
-                                        ShowWindow(window(), SW_HIDE);
-                                    }
-                                }
-                            }
+                            Err(e) => self.notice = format!("退出失败：{e}"),
                         }
-                    });
+                    }
                     ui.add_space(6.);
                     ui.separator();
                 });
@@ -276,7 +189,7 @@ impl eframe::App for App {
                             if action(
                                 ui,
                                 if s.running {
-                                    "保存并重连"
+                                    "保存并应用"
                                 } else {
                                     "保存设置"
                                 },

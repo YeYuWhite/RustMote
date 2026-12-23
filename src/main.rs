@@ -5,6 +5,7 @@ mod consumer;
 mod endpoints;
 mod engine;
 mod hotkey;
+mod ipc;
 mod radio;
 mod startup;
 mod ui;
@@ -15,6 +16,45 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 fn main() {
+    if let Err(err) = run() {
+        crate::startup::log("launch failed");
+        if !std::env::args().any(|a| {
+            matches!(
+                a.as_str(),
+                "--background" | "--tray" | "--status" | "--quit"
+            )
+        }) {
+            let message: Vec<u16> = err.to_string().encode_utf16().chain([0]).collect();
+            unsafe {
+                MessageBoxW(
+                    std::ptr::null_mut(),
+                    message.as_ptr(),
+                    windows_sys::w!("RustMote"),
+                    MB_ICONERROR,
+                );
+            }
+        }
+        eprintln!("{err}");
+        std::process::exit(1)
+    }
+}
+fn run() -> std::io::Result<()> {
+    let has = |s: &str| std::env::args().any(|a| a == s);
+    if has("--add-shortcut") {
+        return startup::shortcut();
+    }
+    if has("--status") || has("--quit") {
+        let quit = has("--quit");
+        let s = ipc::request(if quit { b'Q' } else { b'S' })?;
+        println!(
+            "connected={} running={} talking={} frames={} {}",
+            s.connected, s.running, s.talking, s.frames, s.note
+        );
+        return Ok(());
+    }
+    if has("--background") || has("--tray") || has("--diagnostics") {
+        return ipc::background();
+    }
     if std::env::args().any(|a| a == "--check") {
         let _apt = radio::Apartment::init().unwrap();
         let peers = radio::discover().unwrap();
@@ -27,26 +67,23 @@ fn main() {
             hotkey::elevated(std::process::id())
         );
         println!("{msg}");
-        return;
+        return Ok(());
     }
     unsafe {
         let h = CreateMutexW(
             std::ptr::null(),
             0,
-            windows_sys::w!("Local\\RustMoteDesktopV1"),
+            windows_sys::w!("Local\\RustMoteSettingsV5"),
         );
-        if h.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
-            if !std::env::args().any(|a| a == "--tray") {
-                ui::restore();
-            }
-            return;
+        if h.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            ui::restore();
+            return Ok(());
         }
     }
-    startup::log(if std::env::args().any(|a| a == "--tray") {
-        "tray launch"
-    } else {
-        "interactive launch"
-    });
+    ipc::ensure()?;
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([910., 696.])
@@ -74,4 +111,5 @@ fn main() {
             );
         }
     }
+    Ok(())
 }

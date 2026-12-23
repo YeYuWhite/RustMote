@@ -12,7 +12,7 @@ use std::{
     thread,
     time::{Duration as D, Instant},
 };
-#[derive(Default, Clone)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Status {
     pub note: String,
     pub connected: bool,
@@ -149,7 +149,7 @@ fn run(rx: Receiver<Cmd>, s: &Shared) {
                 st.hid = "已停止".into();
                 st.last.clear();
             }
-            Cmd::Connect(c) => {
+            Cmd::Connect(mut c) => {
                 if let Err(e) = c.validate() {
                     s.lock().unwrap().note = e;
                 } else if occupied() {
@@ -164,7 +164,7 @@ fn run(rx: Receiver<Cmd>, s: &Shared) {
                         st.last.clear();
                         st.key.clear();
                     }
-                    let r = session(&c, &rx, s);
+                    let r = session(&mut c, &rx, s);
                     {
                         let mut st = s.lock().unwrap();
                         st.connected = false;
@@ -236,7 +236,27 @@ fn switch_navigation() {
     c.maps[6] = "CTRL + TAB".into();
     assert!(!switch_binding(&c));
 }
-fn session(c: &Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String> {
+fn same_transport(current: &Config, next: &Config) -> bool {
+    current.address == next.address && current.hid == next.hid && current.output == next.output
+}
+#[test]
+fn settings_do_not_reconnect_transport() {
+    let c = Config::default();
+    let mut next = c.clone();
+    next.maps[4] = "SPACE".into();
+    next.gain = 1.5;
+    next.shortcut = "F8".into();
+    assert!(same_transport(&c, &next));
+    next.hid = !c.hid;
+    assert!(!same_transport(&c, &next));
+    next.hid = c.hid;
+    next.output = "other".into();
+    assert!(!same_transport(&c, &next));
+    next.output.clear();
+    next.address = "123456789abc".into();
+    assert!(!same_transport(&c, &next));
+}
+fn session(c: &mut Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String> {
     let (tx, inbox) = mpsc::sync_channel(128);
     let sink = Sink::open(&c.output)?;
     let link =
@@ -259,7 +279,7 @@ fn session(c: &Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String> {
     let mut repeat_at = Instant::now();
     let mut guard = crate::hotkey::Guards::default();
     let mut pending: Option<usize> = None;
-    let switch_enabled = switch_binding(c);
+    let mut switch_enabled = switch_binding(c);
     let mut switching = false;
     let mut queued_steps = std::collections::VecDeque::new();
     // Per-switch counters only: raw reports, WinRT reports, queued and accepted steps.
@@ -278,8 +298,35 @@ fn session(c: &Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String> {
     let mut retry = false;
     loop {
         if let Ok(cmd) = rx.try_recv() {
-            return Ok(cmd);
+            match cmd {
+                Cmd::Connect(next)
+                    if next.validate().is_ok()
+                        && same_transport(c, &next)
+                        && ready
+                        && !active
+                        && release_at.is_none()
+                        && !retry
+                        && current == 0 =>
+                {
+                    if c.maps != next.maps
+                        || c.block_home != next.block_home
+                        || c.block_media != next.block_media
+                    {
+                        guard = crate::hotkey::Guards::default();
+                        if next.hid
+                            && (link.hid_note.contains("已打开")
+                                || link.hid_note.contains("Raw Input 就绪"))
+                        {
+                            s.lock().unwrap().guard = guard.acquire(&next);
+                        }
+                    }
+                    *c = *next;
+                    switch_enabled = switch_binding(c);
+                }
+                other => return Ok(other),
+            }
         }
+
         let now = Instant::now();
         if last_check.elapsed() > D::from_millis(700) {
             last_check = now;
