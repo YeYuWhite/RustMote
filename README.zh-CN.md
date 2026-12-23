@@ -1,12 +1,12 @@
 # RustMote · 从零开始使用遥控器听写
 
-把 Google Chromecast 语音遥控器接到 Windows 电脑上，按住麦克风键说话，松开后让输入法把文字填到光标处。RustMote 负责传声音和按键，**识别文字的是输入法**。普通用户只需便携包和独立安装的 VB-CABLE，不需要 Python、Frida、Rust 或原版 VibeMote。
+把 Google Chromecast 语音遥控器接到 Windows 电脑上，按住麦克风键说话，松开后让输入法把文字填到光标处。RustMote 负责传声音和按键，**识别文字的是输入法**。程序可直接运行，虚拟音频驱动 VB-CABLE 需要单独安装。
 
 ## 1. 下载与准备
 
 - Windows x64、有蓝牙低功耗（BLE）的电脑，装好电池的 Chromecast Voice Remote，以及支持语音输入的输入法。目标型号为 Google `18D1:9450`、ATVV 1.0、128 字节音频包。其他型号不保证兼容。
-- 在 GitHub 仓库右侧 **Releases** 打开对应版本，在 **Assets** 里找 `RustMote-windows-x64.zip`。不要选 Source code。若尚无发布包，请使用维护者提供的同名压缩包或按 [构建说明](README.md#build) 编译。
-- 解压到长期保留的文件夹，例如 `D:\Apps\RustMote`。不要从压缩包里运行。程序未签名，仅使用可信来源；可用 PowerShell 的 `Get-FileHash .\RustMote-windows-x64.zip` 核对发布者提供的 SHA-256。
+- **[直接下载 RustMote.exe](https://github.com/YeYuWhite/RustMote/releases/latest/download/RustMote.exe)**，或下载[含说明书与许可的便携 ZIP](https://github.com/YeYuWhite/RustMote/releases/latest/download/RustMote-windows-x64.zip)。普通用户无需编译，不要选 Source code。
+- 将 EXE 保存到长期保留的文件夹，例如 `D:\Apps\RustMote`。使用 ZIP 时先解压。程序未签名，仅使用可信来源；可用 PowerShell 的 `Get-FileHash .\RustMote.exe` 核对发布者提供的 SHA-256。
 - 如果装过 VibeMote，先从其托盘退出并关闭旧版自启动。两个客户端不要同时连接同一只遥控器。已经配过蓝牙、装过 VB-CABLE 的用户不必重复安装。
 
 ## 2. 配对遥控器

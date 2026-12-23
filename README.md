@@ -1,12 +1,12 @@
 # RustMote
 
-**[简体中文 · 从零安装、蓝牙配对、微信输入法与按键设置](README.zh-CN.md)**
+**[下载 RustMote.exe · Windows x64](https://github.com/YeYuWhite/RustMote/releases/latest/download/RustMote.exe)** · [Portable ZIP](https://github.com/YeYuWhite/RustMote/releases/latest/download/RustMote-windows-x64.zip) · [中文使用教程](README.zh-CN.md)
 
-Use a Google Chromecast Voice Remote as a push-to-talk microphone and shortcut controller on Windows x64. RustMote sends audio to VB-CABLE and triggers your dictation app. It does not transcribe speech. Native Rust, Chinese UI, no Python or Frida runtime. Independent project, not affiliated with Google.
+Use a Google Chromecast Voice Remote as a push-to-talk microphone and shortcut controller on Windows x64. RustMote sends audio to VB-CABLE and triggers your dictation app. It does not transcribe speech. The interface is in Simplified Chinese. Independent project, not affiliated with Google.
 
 ## Quick start
 
-1. Download **RustMote-windows-x64.zip** from the release assets when available, or [build it](#build). Extract it to a permanent folder. The portable app is unsigned. Exit any previous remote client first.
+1. Save RustMote.exe to a permanent folder and run it directly. The ZIP also includes both guides and the license. The program is unsigned. Exit any previous remote client first. To compile from source, see [Build](#build).
 2. In Windows Bluetooth settings choose Add device. Hold **Back + Home** on the remote until the LED flashes, then pair Chromecast Remote. Target: Google 18D1:9450, public-address BLE, ATVV 1.0, 128-byte audio packets. Other models are unverified.
 3. Install [VB-CABLE](https://vb-audio.com/Cable/) separately as administrator and reboot. Open `mmsys.cpl`. Set playback **CABLE Input** to stereo 48 kHz, keeping your usual speakers as default. Select recording **CABLE Output** as your dictation microphone. Allow desktop microphone access.
 4. Test the dictation shortcut with a physical keyboard. Start `RustMote.exe` as a regular user. Select the paired remote in 设备与诊断. Set the same hold shortcut in 语音与音频 (default `CTRL + LWIN`), save, and connect from 概览. Focus Notepad, hold the mic button, speak, and release.
