@@ -29,6 +29,7 @@ pub struct Status {
     pub guard: String,
     pub hits: u32,
     pub seen: u16,
+    pub report: (u64, u16),
     pub home_count: u32,
     pub count: u32,
 }
@@ -238,14 +239,14 @@ fn switch_navigation() {
 }
 fn session(c: &Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String> {
     let (tx, inbox) = mpsc::sync_channel(128);
-    let sink = Sink::open()?;
+    let sink = Sink::open(&c.output)?;
     let link =
         Link::open(addr(&c.address)?, c.hid, tx).map_err(|e| format!("蓝牙连接失败：{e}"))?;
     {
         let mut st = s.lock().unwrap();
         st.hid = link.hid_note.clone();
         st.battery = link.battery;
-        st.cable = true;
+        st.cable = crate::audio::available();
         st.note = "正在协商 ATVV…".into();
     }
     let mut voice = Held::default();
@@ -386,6 +387,11 @@ fn session(c: &Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String> {
         };
         let p = match p {
             Packet::Key(k) | Packet::RawKey(k) if c.hid => {
+                if k != 0 {
+                    let mut st = s.lock().unwrap();
+                    st.report = (st.report.0.wrapping_add(1), k);
+                }
+                let k = c.usage(k);
                 if switching && k == 0x45 {
                     right_stats[usize::from(matches!(p, Packet::Key(_)))] += 1;
                 }

@@ -64,19 +64,33 @@ impl Decoder {
         (out, (peak * g).tanh())
     }
 }
-fn cable(name: &str) -> bool {
+pub fn cable(name: &str) -> bool {
     let s = name.to_uppercase();
     s.starts_with("CABLE INPUT (") && s.contains("VB-AUDIO")
 }
-fn device() -> Result<cpal::Device, String> {
+fn device(selected: &str) -> Result<cpal::Device, String> {
     cpal::default_host()
         .output_devices()
         .map_err(|e| e.to_string())?
-        .find(|d| d.name().is_ok_and(|s| cable(&s)))
-        .ok_or("找不到 CABLE Input，未向扬声器输出".into())
+        .find(|d| {
+            d.name().is_ok_and(|s| {
+                if selected.is_empty() {
+                    cable(&s)
+                } else {
+                    s == selected
+                }
+            })
+        })
+        .ok_or_else(|| {
+            if selected.is_empty() {
+                "找不到 CABLE Input，未向扬声器输出".into()
+            } else {
+                "所选输出设备不可用，请刷新设备".into()
+            }
+        })
 }
 pub fn available() -> bool {
-    device().is_ok()
+    device("").is_ok()
 }
 type Queue = Arc<Mutex<VecDeque<f32>>>;
 pub struct Sink {
@@ -85,8 +99,8 @@ pub struct Sink {
     _stream: Stream,
 }
 impl Sink {
-    pub fn open() -> Result<Self, String> {
-        let dev = device()?;
+    pub fn open(selected: &str) -> Result<Self, String> {
+        let dev = device(selected)?;
         let format = dev
             .supported_output_configs()
             .map_err(|e| e.to_string())?
@@ -96,7 +110,7 @@ impl Sink {
                     && f.max_sample_rate().0 >= 48000
                     && matches!(f.sample_format(), SampleFormat::F32 | SampleFormat::I16)
             })
-            .ok_or("请将 CABLE Input 设置为双声道 48000 Hz")?
+            .ok_or("请将所选音频输出设置为双声道 48000 Hz")?
             .with_sample_rate(cpal::SampleRate(48000));
         let q = Arc::new(Mutex::new(VecDeque::with_capacity(36000)));
         let bad = Arc::new(AtomicBool::new(false));
@@ -146,6 +160,96 @@ fn stream<T: cpal::SizedSample + cpal::FromSample<f32>>(
         move |_| bad.store(true, Ordering::Relaxed),
         None,
     )
+}
+pub fn outputs() -> Vec<String> {
+    cpal::default_host()
+        .output_devices()
+        .into_iter()
+        .flatten()
+        .filter_map(|d| {
+            let name = d.name().ok()?;
+            d.supported_output_configs()
+                .ok()?
+                .any(|f| {
+                    f.channels() == 2
+                        && f.min_sample_rate().0 <= 48000
+                        && f.max_sample_rate().0 >= 48000
+                        && matches!(f.sample_format(), SampleFormat::F32 | SampleFormat::I16)
+                })
+                .then_some(name)
+        })
+        .collect()
+}
+pub fn microphone(name: &str) -> bool {
+    let s = name.to_uppercase();
+    s.starts_with("CABLE OUTPUT (") && s.contains("VB-AUDIO")
+}
+fn mic() -> Option<cpal::Device> {
+    cpal::default_host()
+        .input_devices()
+        .ok()?
+        .find(|d| d.name().is_ok_and(|n| microphone(&n)))
+}
+pub fn mic_available() -> bool {
+    mic().is_some()
+}
+type Peak = Arc<std::sync::atomic::AtomicU32>;
+pub struct Meter {
+    _stream: Stream,
+    peak: Peak,
+    pub started: std::time::Instant,
+    bad: Arc<AtomicBool>,
+}
+fn monitor<T: cpal::SizedSample + Copy>(
+    d: &cpal::Device,
+    c: &cpal::StreamConfig,
+    p: Peak,
+    bad: Arc<AtomicBool>,
+) -> Result<Stream, cpal::BuildStreamError>
+where
+    f32: cpal::FromSample<T>,
+{
+    d.build_input_stream(
+        c,
+        move |samples: &[T], _| {
+            let level = samples
+                .iter()
+                .map(|&x| <f32 as cpal::Sample>::from_sample(x).abs())
+                .fold(0f32, f32::max);
+            p.fetch_max(level.to_bits(), Ordering::Relaxed);
+        },
+        move |_| bad.store(true, Ordering::Relaxed),
+        None,
+    )
+}
+impl Meter {
+    pub fn start() -> Result<Self, String> {
+        let d = mic().ok_or("找不到 CABLE Output")?;
+        let fmt = d.default_input_config().map_err(|e| e.to_string())?;
+        let peak = Peak::default();
+        let bad = Arc::new(AtomicBool::new(false));
+        let build = match fmt.sample_format() {
+            SampleFormat::F32 => monitor::<f32>,
+            SampleFormat::I16 => monitor::<i16>,
+            SampleFormat::I32 => monitor::<i32>,
+            _ => return Err("录制格式不支持".into()),
+        };
+        let stream =
+            build(&d, &fmt.config(), peak.clone(), bad.clone()).map_err(|e| e.to_string())?;
+        stream.play().map_err(|e| e.to_string())?;
+        Ok(Self {
+            _stream: stream,
+            peak,
+            bad,
+            started: std::time::Instant::now(),
+        })
+    }
+    pub fn level(&self) -> f32 {
+        f32::from_bits(self.peak.swap(0, Ordering::Relaxed)).clamp(0., 1.)
+    }
+    pub fn failed(&self) -> bool {
+        self.bad.load(Ordering::Relaxed)
+    }
 }
 #[cfg(test)]
 mod tests {

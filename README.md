@@ -18,6 +18,8 @@ New installs use the desktop preset: hold Up/Down to scroll, Left/Right for arro
 
 ## Limits and privacy
 
+The audio panel defaults to VB-CABLE and lists compatible stereo 48 kHz outputs. Selecting speakers plays speech out loud. The optional 15-second meter reads CABLE Output. Changing the Windows default microphone is manual, affects other apps and uses an undocumented Windows interface. Restore requires a backup created by a previous switch. For an unrecognized Source key, use 识别信号源键 and press only Source within eight seconds. Infrared-only buttons cannot be mapped over Bluetooth.
+
 - Windows may reject simulated input in elevated windows. Original actions may still occur. Optional Home, Back and volume/mute reservations also affect those dedicated keys on other keyboards while connected and mapped. Ordinary Home is unaffected.
 - Settings under `%LOCALAPPDATA%\RustMote` include a device address. Do not publish this directory. Startup and connection events go to `startup.log`. Optional `--diagnostics` adds remote button diagnostics and a local `status.log`. No audio or dictated text is saved by RustMote. Your IME has its own privacy policy. A local probe checks 127.0.0.1:8787 for another client.
 

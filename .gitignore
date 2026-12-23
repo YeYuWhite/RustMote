@@ -3,5 +3,6 @@
 *.log
 *.lnk
 config.json
+previous-microphone.json
 *.pdb
 *.tmp

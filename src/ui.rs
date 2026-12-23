@@ -398,7 +398,168 @@ fn mouse_capture() {
         assert!(input.events.is_empty());
     }
 }
+#[derive(Default)]
+struct AudioPanel {
+    outputs: Option<Vec<String>>,
+    mic: bool,
+    meter: Option<crate::audio::Meter>,
+    level: f32,
+    request: Option<Receiver<Result<String, String>>>,
+    message: String,
+}
+impl AudioPanel {
+    fn show(&mut self, ui: &mut Ui, output: &mut String, saved: &str) {
+        use crate::{audio, endpoints};
+        ui.horizontal(|ui| {
+            title(ui, "音频设备");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.small_button("刷新").clicked() {
+                    self.outputs = None;
+                    self.meter = None;
+                    self.message.clear();
+                }
+            });
+        });
+        if self.outputs.is_none() {
+            self.outputs = Some(audio::outputs());
+            self.mic = audio::mic_available();
+        }
+        let list = self.outputs.as_deref().unwrap_or_default();
+        let cable = list.iter().any(|name| audio::cable(name));
+        ui.horizontal(|ui| {
+            ui.label("音频输出");
+            ComboBox::from_id_salt("output-endpoint")
+                .width((ui.available_width() - 10.).min(385.))
+                .truncate()
+                .selected_text(if output.is_empty() {
+                    "自动 · VB-CABLE"
+                } else {
+                    output.as_str()
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(output, String::new(), "自动 · VB-CABLE");
+                    for name in list {
+                        ui.selectable_value(output, name.clone(), name);
+                    }
+                });
+        });
+        let routed = output.is_empty() || audio::cable(output);
+        if !routed {
+            sub(
+                ui,
+                "将直接播放遥控器声音，不会传入 VB-CABLE。请注意扬声器回声。",
+            );
+        }
+        if output != saved {
+            sub(ui, "保存并重连后更换输出设备。");
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label("虚拟麦克风");
+            sub(
+                ui,
+                if self.mic {
+                    "CABLE Output · 可用"
+                } else {
+                    "CABLE Output · 不可用"
+                },
+            );
+            if self.mic && cable {
+                sub(ui, "VB-CABLE 已就绪");
+            } else {
+                ui.hyperlink_to("VB-CABLE 官方下载", "https://vb-audio.com/Cable/");
+            }
+        });
+        if !cable && self.mic {
+            sub(ui, "请检查 CABLE Input 是否启用并支持双声道 48 kHz。");
+        }
+        if let Some(rx) = &self.request {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+            match rx.try_recv() {
+                Ok(r) => {
+                    self.message = r.unwrap_or_else(|e| e);
+                    self.request = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.request = None;
+                    self.message = "系统音频接口不可用".into();
+                }
+                _ => {}
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (restore, label) in [(false, "设为系统默认麦克风"), (true, "恢复原麦克风")]
+            {
+                let enabled = if restore {
+                    endpoints::can_restore()
+                } else {
+                    self.mic
+                };
+                if ui
+                    .add_enabled(enabled && self.request.is_none(), Button::new(label))
+                    .on_hover_text("修改系统默认录音设备，其他跟随系统的应用也会受影响")
+                    .on_disabled_hover_text(if restore {
+                        "还没有通过 RustMote 保存过原麦克风"
+                    } else {
+                        "请先检查虚拟麦克风"
+                    })
+                    .clicked()
+                {
+                    let (tx, rx) = channel();
+                    self.request = Some(rx);
+                    self.message = "正在切换…".into();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(endpoints::change(restore));
+                    });
+                }
+            }
+            if ui
+                .add_enabled(
+                    self.mic && routed && output == saved,
+                    Button::new(if self.meter.is_some() {
+                        "停止测试"
+                    } else {
+                        "麦克风测试"
+                    }),
+                )
+                .on_hover_text("读取 CABLE Output 的实际电平，15 秒后停止")
+                .clicked()
+                && self.meter.take().is_none()
+            {
+                self.level = 0.;
+                self.message.clear();
+                match audio::Meter::start() {
+                    Ok(m) => self.meter = Some(m),
+                    Err(e) => self.message = e,
+                }
+            }
+        });
+        if let Some(m) = &self.meter {
+            if m.failed()
+                || m.started.elapsed() >= Duration::from_secs(15)
+                || !routed
+                || output != saved
+            {
+                if m.failed() {
+                    self.message = "录音设备已断开".into();
+                }
+                self.meter = None;
+            } else {
+                ui.ctx().request_repaint_after(Duration::from_millis(50));
+                self.level = m.level().max(self.level * 0.86);
+                ui.add(
+                    ProgressBar::new(self.level.sqrt()).text("按住遥控器语音键说话 · CABLE Output"),
+                );
+            }
+        }
+        if !self.message.is_empty() {
+            sub(ui, &self.message);
+        }
+    }
+}
 pub struct App {
+    audio_panel: AudioPanel,
+    learn: Option<(u64, std::time::Instant)>,
+    source_note: String,
     held_mods: String,
     capture: Option<(usize, std::time::Instant, Rect)>,
     login: std::io::Result<bool>,
@@ -495,6 +656,9 @@ impl App {
         }
         Self {
             login: crate::startup::enabled(),
+            audio_panel: AudioPanel::default(),
+            learn: None,
+            source_note: String::new(),
 
             held_mods: String::new(),
             capture: None,
@@ -650,7 +814,10 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     sub(
                         ui,
-                        if s.cable {
+                        if !self.saved.output.is_empty() && !crate::audio::cable(&self.saved.output)
+                        {
+                            "自选输出 · 48 kHz"
+                        } else if s.cable {
                             "VB-CABLE   ·   48 kHz"
                         } else {
                             "未找到 VB-CABLE"
@@ -746,6 +913,10 @@ impl App {
             );
         });
         card(ui, |ui| {
+            self.audio_panel
+                .show(ui, &mut self.c.output, &self.saved.output)
+        });
+        card(ui, |ui| {
             title(ui, "音频处理");
             ui.checkbox(&mut self.c.agc, "自动增益");
             ui.add(
@@ -758,10 +929,6 @@ impl App {
                 Slider::new(&mut self.c.delay, 0..=600)
                     .text("开麦预留")
                     .suffix(" ms"),
-            );
-            sub(
-                ui,
-                "输入法录音设备请选择 CABLE Output。仅向 CABLE Input 输出。",
             );
         });
         card(ui, |ui| {
@@ -890,6 +1057,22 @@ impl App {
         }
     }
     fn mappings(&mut self, ui: &mut Ui, s: &Status) {
+        if let Some((seq, time)) = self.learn {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+            let code = s.report.1;
+            if !s.connected || time.elapsed() > Duration::from_secs(8) {
+                self.learn = None;
+                self.source_note = "未收到蓝牙按键报告，请确认信号源键是否设置为红外控制。".into();
+            } else if seq != s.report.0 {
+                self.learn = None;
+                self.source_note = if let Some((name, _)) = BUTTONS.iter().find(|b| b.1 == code) {
+                    format!("收到{name} · 0x{code:04X}，未修改键码")
+                } else {
+                    self.c.source_usage = Some(code);
+                    format!("已识别 0x{code:04X}，请保存并重连")
+                };
+            }
+        }
         card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.c.hid, "启用按键映射");
@@ -976,6 +1159,41 @@ impl App {
                         key.clear();
                     }
                 });
+                if i == 13 {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add_enabled(
+                                s.connected && self.saved.hid,
+                                Button::new(if self.learn.is_some() {
+                                    "取消识别"
+                                } else {
+                                    "识别信号源键"
+                                }),
+                            )
+                            .on_disabled_hover_text("请先启用按键映射并连接")
+                            .clicked()
+                        {
+                            self.learn = if self.learn.is_some() {
+                                None
+                            } else {
+                                Some((s.report.0, std::time::Instant::now()))
+                            };
+                            self.source_note.clear();
+                            self.capture = None;
+                        }
+                        if self.c.source_usage.is_some() && ui.small_button("重置键码").clicked()
+                        {
+                            self.c.source_usage = None;
+                            self.learn = None;
+                            self.source_note.clear();
+                        }
+                        if self.learn.is_some() {
+                            sub(ui, "请在 8 秒内按一下遥控器的信号源键");
+                        } else if !self.source_note.is_empty() {
+                            sub(ui, &self.source_note);
+                        }
+                    });
+                }
             }
         });
     }

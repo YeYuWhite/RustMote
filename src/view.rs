@@ -3,6 +3,12 @@ impl eframe::App for App {
         self.capture_key(ctx, input);
     }
     fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        if self.page != 1 || !ctx.input(|i| i.focused) {
+            self.audio_panel.meter = None;
+        }
+        if self.page != 2 {
+            self.learn = None;
+        }
         while let Ok(a) = self.rx.try_recv() {
             match a.as_str() {
                 "quit" => self.quit = true,

@@ -5,6 +5,8 @@ use std::{fs, path::PathBuf};
 pub struct Config {
     pub address: String,
     pub shortcut: String,
+    pub output: String,
+    pub source_usage: Option<u16>,
     pub gain: f32,
     pub agc: bool,
     pub tap: bool,
@@ -33,6 +35,8 @@ impl Default for Config {
         Self {
             address: String::new(),
             shortcut: "CTRL + LWIN".into(),
+            output: String::new(),
+            source_usage: None,
             gain: 4.,
             agc: true,
             tap: false,
@@ -65,6 +69,16 @@ pub fn path() -> PathBuf {
         .join("RustMote/config.json")
 }
 impl Config {
+    pub fn usage(&self, code: u16) -> u16 {
+        if code != 0
+            && self.source_usage == Some(code)
+            && !crate::radio::BUTTONS.iter().any(|b| b.1 == code)
+        {
+            0x189
+        } else {
+            code
+        }
+    }
     pub fn desktop_preset(&mut self) {
         self.hid = true;
         for (i, key, hold) in [
@@ -131,6 +145,17 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn source_alias() {
+        let mut c = Config {
+            source_usage: Some(0x82),
+            ..Default::default()
+        };
+        assert_eq!(c.usage(0x82), 0x189);
+        assert_eq!(c.usage(0), 0);
+        c.source_usage = Some(0x41);
+        assert_eq!(c.usage(0x41), 0x41);
+    }
     #[test]
     fn desktop_preset_preserves_custom_bindings() {
         let mut c = Config {

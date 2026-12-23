@@ -2,6 +2,7 @@
 mod audio;
 mod config;
 mod consumer;
+mod endpoints;
 mod engine;
 mod hotkey;
 mod radio;
@@ -17,7 +18,7 @@ fn main() {
     if std::env::args().any(|a| a == "--check") {
         let _apt = radio::Apartment::init().unwrap();
         let peers = radio::discover().unwrap();
-        let cable = audio::Sink::open();
+        let cable = audio::Sink::open("");
         let msg = format!(
             "paired={} remote={} cable={} elevated={:?}",
             peers.len(),
