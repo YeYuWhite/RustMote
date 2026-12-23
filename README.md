@@ -14,6 +14,8 @@ Use a Google Chromecast Voice Remote as a push-to-talk microphone and shortcut c
 
 Closing minimizes to the tray. Double-click to restore, right-click to quit. Login startup and automatic connection are separate options. `--tray` starts hidden. Disable startup before moving or uninstalling the app. Quit before replacing the executable.
 
+New installs use the desktop preset: hold Up/Down to scroll, Left/Right for arrows, tap OK for Enter and hold Home for Alt+Tab with browser-home interception. Existing configurations are preserved. In 按键映射, 桌面预设 fills only empty slots. Save to apply.
+
 ## Limits and privacy
 
 - Windows may reject simulated input in elevated windows. Original actions may still occur. Optional Home, Back and volume/mute reservations also affect those dedicated keys on other keyboards while connected and mapped. Ordinary Home is unaffected.

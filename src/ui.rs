@@ -738,23 +738,11 @@ impl App {
                 ui.selectable_value(&mut self.c.tap, true, "点按一次");
                 ui.checkbox(&mut self.c.audio_only, "仅音频");
             });
-            ui.horizontal(|ui| {
-                ui.add(TextEdit::singleline(&mut self.c.shortcut).desired_width(176.));
-                for (n, k) in [
-                    ("微信", "CTRL + LWIN"),
-                    ("右 Ctrl", "RCTRL"),
-                    ("右 Alt", "RALT"),
-                ] {
-                    if ui.button(n).clicked() {
-                        self.c.shortcut = k.into();
-                        self.c.tap = false;
-                        self.c.audio_only = false;
-                    }
-                }
-            });
-            sub(
-                ui,
-                "与输入法保持一致。如 CTRL + LWIN、WIN + BACKSLASH、F8。",
+            ui.add_enabled(
+                !self.c.audio_only,
+                TextEdit::singleline(&mut self.c.shortcut)
+                    .desired_width(260.)
+                    .hint_text("与输入法快捷键保持一致"),
             );
         });
         card(ui, |ui| {
@@ -905,6 +893,16 @@ impl App {
         card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.c.hid, "启用按键映射");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .button("桌面预设")
+                        .on_hover_text("仅补全空白项：滚轮、左右方向、回车和窗口切换")
+                        .clicked()
+                    {
+                        self.capture = None;
+                        self.c.desktop_preset();
+                    }
+                });
             });
         });
         card(ui, |ui| {

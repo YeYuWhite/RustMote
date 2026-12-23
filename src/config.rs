@@ -65,11 +65,35 @@ pub fn path() -> PathBuf {
         .join("RustMote/config.json")
 }
 impl Config {
+    pub fn desktop_preset(&mut self) {
+        self.hid = true;
+        for (i, key, hold) in [
+            (0, "WHEEL_UP", true),
+            (1, "WHEEL_DOWN", true),
+            (2, "LEFT", true),
+            (3, "RIGHT", true),
+            (4, "ENTER", false),
+            (6, "ALT + TAB", true),
+        ] {
+            if self.maps[i].trim().is_empty() {
+                self.maps[i] = key.into();
+                self.hold[i] = hold;
+                if i == 6 {
+                    self.block_home = true;
+                }
+            }
+        }
+    }
     pub fn read() -> Self {
-        fs::read(path())
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        match fs::read(path()) {
+            Ok(data) => serde_json::from_slice(&data).unwrap_or_default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let mut c = Self::default();
+                c.desktop_preset();
+                c
+            }
+            Err(_) => Self::default(),
+        }
     }
     pub fn validate(&self) -> Result<(), String> {
         addr(&self.address)?;
@@ -107,6 +131,35 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn desktop_preset_preserves_custom_bindings() {
+        let mut c = Config {
+            address: "123456789ABC".into(),
+            shortcut: "F8".into(),
+            ..Default::default()
+        };
+        c.maps[2] = "F3".into();
+        c.hold[2] = false;
+        c.desktop_preset();
+        assert!(c.hid && c.block_home && c.hold[6] && !c.hold[4] && !c.hold[2]);
+        assert_eq!(
+            &c.maps[..7],
+            [
+                "WHEEL_UP",
+                "WHEEL_DOWN",
+                "F3",
+                "RIGHT",
+                "ENTER",
+                "",
+                "ALT + TAB"
+            ]
+        );
+        assert_eq!(c.shortcut, "F8");
+        assert!(c.validate().is_ok());
+        let saved = c.clone();
+        c.desktop_preset();
+        assert_eq!(saved, c);
+    }
     #[test]
     fn migration() {
         let c: Config = serde_json::from_str(
