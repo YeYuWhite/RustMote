@@ -1,31 +1,90 @@
-# RustMote
+# RustMote · 遥控器语音输入与按键映射
 
-**[下载 RustMote.exe · Windows x64](https://github.com/YeYuWhite/RustMote/releases/latest/download/RustMote.exe)** · [Portable ZIP](https://github.com/YeYuWhite/RustMote/releases/latest/download/RustMote-windows-x64.zip) · [中文使用教程](README.zh-CN.md)
+把 Google Chromecast 语音遥控器接到 Windows 电脑上，按住麦克风键说话，松开后让输入法把文字填到光标处。RustMote 负责传声音和按键，**识别文字的是输入法**。程序可直接运行，虚拟音频驱动 VB-CABLE 需要单独安装。
 
-Use a Google Chromecast Voice Remote as a push-to-talk microphone and shortcut controller on Windows x64. RustMote sends audio to VB-CABLE and triggers your dictation app. It does not transcribe speech. The interface is in Simplified Chinese. Independent project, not affiliated with Google.
+## 1. 下载与准备
 
-## Quick start
+- Windows x64、有蓝牙低功耗（BLE）的电脑，装好电池的 Chromecast Voice Remote，以及支持语音输入的输入法。目标型号为 Google `18D1:9450`、ATVV 1.0、128 字节音频包。其他型号不保证兼容。
+- **[直接下载 RustMote.exe](https://github.com/YeYuWhite/RustMote/releases/latest/download/RustMote.exe)**，或下载[含说明书与许可的便携 ZIP](https://github.com/YeYuWhite/RustMote/releases/latest/download/RustMote-windows-x64.zip)。普通用户无需编译，无需下载源码。
+- 将 EXE 保存到长期保留的文件夹，例如 `D:\Apps\RustMote`。使用 ZIP 时先解压。程序未签名，仅使用可信来源；可用 PowerShell 的 `Get-FileHash .\RustMote.exe` 核对发布者提供的 SHA-256。
+- 如果装过 VibeMote，先从其托盘退出并关闭旧版自启动。两个客户端不要同时连接同一只遥控器。已经配过蓝牙、装过 VB-CABLE 的用户不必重复安装。
 
-1. Save RustMote.exe to a permanent folder and run it directly. The ZIP also includes both guides and the license. The program is unsigned. Exit any previous remote client first. To compile from source, see [Build](#build).
-2. In Windows Bluetooth settings choose Add device. Hold **Back + Home** on the remote until the LED flashes, then pair Chromecast Remote. Target: Google 18D1:9450, public-address BLE, ATVV 1.0, 128-byte audio packets. Other models are unverified.
-3. Install [VB-CABLE](https://vb-audio.com/Cable/) separately as administrator and reboot. Open `mmsys.cpl`. Set playback **CABLE Input** to stereo 48 kHz, keeping your usual speakers as default. Select recording **CABLE Output** as your dictation microphone. Allow desktop microphone access.
-4. Test the dictation shortcut with a physical keyboard. Start `RustMote.exe` as a regular user. Select the paired remote in 设备与诊断. Set the same hold shortcut in 语音与音频 (default `CTRL + LWIN`), save, and connect from 概览. Focus Notepad, hold the mic button, speak, and release.
-5. In 按键映射, choose tap or hold and type a shortcut directly or capture a keyboard, mouse, or vertical wheel action. Save and reconnect. If the OS takes a shortcut first, type it manually. Holding Home mapped to `ALT + TAB` supports left/right selection on remotes that report both keys. A blank mapping sends nothing extra.
+## 2. 配对遥控器
 
-Closing minimizes to the tray. Double-click to restore, right-click to quit. Login startup and automatic connection are separate options. `--tray` starts hidden. Disable startup before moving or uninstalling the app. Quit before replacing the executable.
+1. Windows 11：**设置 → 蓝牙和设备 → 添加设备 → 蓝牙**。Windows 10：设置 → 设备 → 蓝牙和其他设备 → 添加蓝牙或其他设备。
+2. 同时按住遥控器的 **返回 + 主页**，直到指示灯闪烁。若电视不断连回遥控器，先断开电视端连接。
+3. 在 Windows 列表中选择新出现的遥控器，常见名称是 Chromecast Remote。确认显示已配对。此处配对成功不代表 Windows 已有麦克风设备。
 
-New installs use the desktop preset: hold Up/Down to scroll, Left/Right for arrows, tap OK for Enter and hold Home for Alt+Tab with browser-home interception. Existing configurations are preserved. In 按键映射, 桌面预设 fills only empty slots. Save to apply.
+## 3. 安装虚拟麦克风
 
-## Limits and privacy
+从 [VB-Audio 官方网站](https://vb-audio.com/Cable/) 下载 Windows 版 **VB-CABLE**，解压后以管理员身份运行 `VBCABLE_Setup_x64.exe`，点击「安装驱动」（Install Driver），按提示重启。**只有驱动安装需要管理员权限**。驱动不随便携包分发。
 
-The audio panel defaults to VB-CABLE and lists compatible stereo 48 kHz outputs. Selecting speakers plays speech out loud. The optional 15-second meter reads CABLE Output. Changing the Windows default microphone is manual, affects other apps and uses an undocumented Windows interface. Restore requires a backup created by a previous switch. Source key codes 0x0089 and 0x0189 are both recognized automatically. Infrared-only buttons cannot be mapped over Bluetooth.
+按 `Win + R`，输入 `mmsys.cpl` 回车。两个名称容易选反：
 
-- Windows may reject simulated input in elevated windows. Original actions may still occur. Optional Home, Back and volume/mute reservations also affect those dedicated keys on other keyboards while connected and mapped. Ordinary Home is unaffected.
-- Settings under `%LOCALAPPDATA%\RustMote` include a device address. Do not publish this directory. Startup and connection events go to `startup.log`. Optional `--diagnostics` adds remote button diagnostics and a local `status.log`. No audio or dictated text is saved by RustMote. Your IME has its own privacy policy. A local probe checks 127.0.0.1:8787 for another client.
+| 在哪里 | 设备 | 要做什么 |
+| --- | --- | --- |
+| 播放 | CABLE Input | 属性 → 高级 → 选择双声道、48000 Hz。RustMote 自动把声音送到这里。 |
+| 录制 | CABLE Output | 保持启用，在输入法里选它作为麦克风。 |
 
-## Build
+**不要把 CABLE Input 设为默认扬声器**，电脑仍用原来的耳机或音箱。输入法不能单独选麦克风时，可在「录制」里把 CABLE Output 设为默认输入设备，然后重启输入法。这样也会影响会议软件，开会时请切回实体麦克风。检查 Windows 隐私设置已允许桌面应用使用麦克风。
 
-On Windows x64 install [Rust stable](https://rustup.rs/) and the linker for your target (Visual Studio Build Tools with Desktop development with C++ for MSVC, or MinGW for GNU). From the repository root in PowerShell:
+### 在软件里检查声音
+
+在「语音与音频 → 音频设备」保留「自动 · VB-CABLE」。安装驱动后点「刷新」。选择其他兼容的双声道 48 kHz 输出会改变声音去向，选扬声器会直接播放说话声；请保存并重连。没有自动回退到扬声器。
+
+输入法跟随系统时可点「设为系统默认麦克风」，切换前会备份默认录音设备。只有实际切换并保存过备份后才能「恢复原麦克风」。不改变输入法内部指定的设备。若系统接口不可用，请用上面的声音控制面板手动设置。切换不是自动的，退出程序也不会自动恢复。
+
+连接遥控器，点「麦克风测试」，按住语音键说话。电平取自 CABLE Output，不保存录音，15 秒后或切出窗口时停止。语音快捷键可能使输入法抢焦点，测试时可暂时选择「仅音频」并保存重连，测试完再取消。
+
+## 4. 第一次听写（以微信输入法为例）
+
+1. 在输入法设置里找到语音输入，确认按住说话的快捷键。先用实体键盘在记事本中测试能否弹出语音面板。示例用左 Ctrl + 左 Windows 键，实际以你的设置为准。
+2. 普通权限运行 `RustMote.exe`。若设备不对，进入「设备与诊断」选已配对的遥控器。进入「语音与音频」选择「按住说话」，在输入框填入实际快捷键，例如 `CTRL + LWIN`。不要勾选「仅音频」。
+3. 点「保存设置」，回「概览」点「连接遥控器」。已经连接时按「保存并重连」。如遥控器睡眠，按一次方向键唤醒。
+4. 在记事本里点出光标，按住遥控器麦克风键说“一二三”，松开。成功时能看到电平变化，输入法完成识别后出现文字。
+
+「点按一次」只发送一次按下和松开，不再代发第二次。「仅音频」只传声音，不替你按快捷键。语音连续按住最长约 90 秒。
+
+## 5. 自定义按键
+
+首次运行默认启用「桌面预设」：上下按住滚动，左右按住发送方向键，确认单击回车，主页按住切换窗口（启用浏览器主页键拦截）。其他键留空。升级不会修改旧配置。点「桌面预设」只补全这些键的空白项，不覆盖已有绑定，保存后生效。
+
+在「按键映射」启用映射。点击行内的「单击 / 按住」切换方式，在空白栏直接填写快捷键，也可点「捕获」后按键、滚动滚轮或点击鼠标。Esc 取消，切出窗口会结束捕获。系统优先处理的组合键请手填，最后**保存并重连**。
+
+| 遥控器 | 方式 | 操作示例 |
+| --- | --- | --- |
+| 上、下 | 按住 | 分别点捕获再向上、向下滚轮，按住连续滚动 |
+| 左、右 | 单击 | `LEFT`、`RIGHT` |
+| 确认 | 单击 | `ENTER` 或捕获鼠标左键 |
+| 主页 | 按住 | `ALT + TAB`，按住主页时点左右选窗口，松开确认；需要遥控器能同时上报方向键 |
+
+留空表示不额外发键。单击是按一次即释放，按住是随遥控器松开才释放，并非给一个键设置两组长短按动作。普通映射有约 5 秒防卡键超时。绿色键名表示收到过该键。支持左右 Ctrl、Alt、Shift、Win，例如 `RCTRL`、`RALT`、`WIN + BACKSLASH`。
+
+主页仍弹浏览器、音量仍变化时，在「设备与诊断」勾选对应拦截项并保存。拦截只对已映射且成功注册的专用键生效，连接期间也会影响其他键盘上的对应专用键，不影响普通 Home 键。断开或清除映射并重连后释放。其他键仍可能触发原动作。
+
+**信号源键**：自动识别 0x0089 和 0x0189，无需学习键码。直接填写映射动作或点「捕获」，保存并重连。仅通过红外控制电视的按键无法通过蓝牙映射。
+
+## 6. 托盘、自启和升级
+
+- 左下角「收起」、最小化或关闭窗口后仍在通知区运行。双击托盘图标恢复；「退出」才会停止。悬停左上角 RustMote 查看版本。外观可以跟随系统。
+- 「语音与音频」中，**登录 Windows 后启动到托盘**控制登录启动，立即生效；**打开 RustMote 后自动连接**需要保存。想无人值守就同时开启。新安装默认用当前用户的 Windows 启动项，Windows 可能延迟启动；已有匹配的 RustMote 登录任务时使用该任务。不要额外再放启动文件夹快捷方式。
+- 升级：托盘退出后在原位置替换程序。移动目录前关闭自启；已有计划任务的用户也要更新任务中的程序路径。卸载：关闭自启、退出程序、删除程序目录。设置可另行删除。若不再使用 VB-CABLE，先恢复实体麦克风，再按驱动官方说明卸载。
+
+## 常见问题
+
+| 现象 | 先检查 |
+| --- | --- |
+| 找不到设备、GATT 错误 | 关闭旧客户端，唤醒遥控器，确认 Windows 配对。必要时移除蓝牙设备后重新配对。 |
+| 没有音频、电平不动 | 看「设备与诊断」的音频帧；检查电池、连接及 CABLE Input 的双声道 48 kHz 设置。 |
+| 电平在动但没有文字 | 查看录制端 CABLE Output 的电平、输入法麦克风和权限，确认没有勾选「仅音频」。 |
+| 只在某个程序里无法触发 | 在记事本中对比实体键与遥控器，检查快捷键冲突。管理员窗口可能拒绝模拟输入，优先使用普通权限运行目标程序。 |
+| 没看到主窗口 | 检查任务栏隐藏图标，双击 RustMote；或再次打开程序。 |
+
+## 从源码构建（仅供开发者）
+
+普通用户直接下载程序即可。若要自己编译，请在 Windows x64 上安装 [Rust 稳定版](https://rustup.rs/)。使用 MSVC 工具链时，请在 Visual Studio 生成工具中安装「使用 C++ 的桌面开发」；使用 GNU 工具链时，请准备 MinGW。
+
+在项目根目录打开 PowerShell，依次执行：
 
     rustup component add clippy rustfmt
     cargo fmt --check
@@ -35,6 +94,10 @@ On Windows x64 install [Rust stable](https://rustup.rs/) and the linker for your
     cargo build --release --locked
     ./package.ps1
 
-Run `target/release/rust-mote.exe` or distribute `dist/RustMote-windows-x64.zip`. The archive includes the program, both guides and the license, not a driver. Hardware tests require a paired remote and the audio driver. The GitHub Actions workflow builds an artifact, not a public release.
+编译后的程序位于 `target/release/rust-mote.exe`。打包脚本生成 `dist/RustMote-windows-x64.zip`，包含程序、使用说明和许可证，不含音频驱动。硬件验证需要已配对的遥控器和音频驱动。GitHub Actions 会生成构建产物，不会自动公开发布新版本。
 
-Protocol and audio handling based on [VibeMote](https://github.com/Tilkmilk/vibe-mote). Original MIT notice included in [LICENSE](LICENSE).
+## 数据与许可
+
+配置在 `%LOCALAPPDATA%\RustMote\config.json`，含设备地址，不要上传。启动和连接记录在同目录 `startup.log`。退出后运行 `.\RustMote.exe --diagnostics` 可启用额外遥控器按键诊断和 `status.log`。分享前请脱敏。程序会检查本机 `127.0.0.1:8787` 以避免旧客户端冲突，不保存录音或听写文字。输入法可能使用云服务，请查阅其隐私政策。
+
+协议和音频处理参考 [VibeMote](https://github.com/Tilkmilk/vibe-mote)，保留原 [MIT 许可](LICENSE)。独立项目，非 Google 官方产品。

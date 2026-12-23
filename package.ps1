@@ -8,9 +8,9 @@ try {
     $out='dist/RustMote'
     New-Item -ItemType Directory -Force $out | Out-Null
     Copy-Item target/portable/release/rust-mote.exe "$out/RustMote.exe" -Force
-    Copy-Item LICENSE,README.md,README.zh-CN.md $out -Force
+    Copy-Item LICENSE,README.md $out -Force
     $binary=[Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Resolve-Path "$out/RustMote.exe").Path))
     if ($binary.Contains($env:USERPROFILE)) {throw 'Build path in binary'}
-    Compress-Archive -LiteralPath "$out/RustMote.exe","$out/LICENSE","$out/README.md","$out/README.zh-CN.md" -DestinationPath 'dist/RustMote-windows-x64.zip' -Force
+    Compress-Archive -LiteralPath "$out/RustMote.exe","$out/LICENSE","$out/README.md" -DestinationPath 'dist/RustMote-windows-x64.zip' -Force
     Get-FileHash 'dist/RustMote-windows-x64.zip'
 } finally { $env:CARGO_ENCODED_RUSTFLAGS=$oldFlags }
