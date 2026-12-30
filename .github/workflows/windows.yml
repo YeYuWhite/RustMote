@@ -13,11 +13,18 @@ jobs:
         run: rustup toolchain install stable --profile minimal --component clippy,rustfmt; rustup default stable
       - run: cargo fmt --check
       - run: rustfmt --edition 2021 --check src/view.rs
-      - run: cargo test --release --locked
-      - run: cargo clippy --release --locked --all-targets -- -D warnings
-      - name: Portable archive
+      - name: Test, lint, and portable archive
         shell: pwsh
-        run: ./package.ps1
+        run: |
+          # Match package.ps1's target and compiler flags so the verified build
+          # reuses dependencies rather than rebuilding the whole GUI twice.
+          $env:CARGO_TARGET_DIR='target/portable'
+          $env:CARGO_ENCODED_RUSTFLAGS=("--remap-path-prefix=$env:USERPROFILE=/home/build", "--remap-path-prefix=$env:GITHUB_WORKSPACE=/src/rust-mote") -join [char]31
+          cargo test --release --locked
+          if ($LASTEXITCODE) {throw 'Tests failed'}
+          cargo clippy --release --locked --all-targets -- -D warnings
+          if ($LASTEXITCODE) {throw 'Clippy failed'}
+          ./package.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: RustMote-windows-x64

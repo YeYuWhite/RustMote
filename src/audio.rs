@@ -135,6 +135,16 @@ impl Sink {
         q.drain(..skip);
         q.extend(b);
     }
+    // While opt-in PTT awaits focus, retain audio and original silence lead-in.
+    // The limit is two seconds; overflow aborts rather than dropping speech.
+    pub fn push_ptt(&self, b: &[f32]) -> bool {
+        let mut q = self.q.lock().unwrap();
+        if q.len() + b.len() > 96000 {
+            return false;
+        }
+        q.extend(b);
+        true
+    }
     pub fn clear(&self) {
         self.q.lock().unwrap().clear()
     }

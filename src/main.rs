@@ -7,6 +7,7 @@ mod engine;
 mod hotkey;
 mod ipc;
 mod radio;
+mod sayhand_ptt;
 mod startup;
 mod ui;
 use eframe::egui;

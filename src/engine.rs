@@ -3,6 +3,7 @@ use crate::{
     config::{addr, Config},
     hotkey::Held,
     radio::{self, Apartment, Link, Packet, BUTTONS},
+    sayhand_ptt::{Mode, Pending, Ticket},
 };
 use std::{
     sync::{
@@ -269,6 +270,13 @@ fn session(c: &mut Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String
         st.note = "正在协商 ATVV…".into();
     }
     let mut voice = Held::default();
+    // Declare after Held so abnormal exit cancels the bridge before releasing keys.
+    let ptt_mode = Mode::from_env();
+    let ptt_enabled = !matches!(&ptt_mode, Mode::Disabled);
+    let mut ptt_pending: Option<Pending> = None;
+    let mut ptt_ticket: Option<Ticket> = None;
+    let mut ptt_audio = Vec::new();
+    let mut ptt_blocked = false;
     let mut decoder = Decoder::default();
     let mut held_guard = None;
     let mut button = Held::default();
@@ -408,13 +416,101 @@ fn session(c: &mut Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String
         {
             active = false;
             sink.clear();
+            if ptt_enabled {
+                ptt_pending = None;
+                ptt_ticket = None;
+                ptt_audio.clear();
+                ptt_blocked = true;
+            }
             release_at = Some(now);
             s.lock().unwrap().key = "录音超时，释放快捷键".into();
         }
-        if let Some(t) = release_at {
-            if now >= t && (!sink.pending() || now.duration_since(t) > D::from_millis(550)) {
-                release_at = None;
+        // Drain queued BLE packets first during the focus handshake. In particular,
+        // never dispatch a keydown while an already received release waits in the inbox.
+        let queued = if ptt_pending.is_some() {
+            match inbox.try_recv() {
+                Ok(packet) => Some(packet),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => return Err("通知通道关闭".into()),
+            }
+        } else {
+            None
+        };
+        // Poll, rather than block the BLE notification loop, while SayHand gets focus.
+        let focus_result = if queued.is_none() {
+            ptt_pending.as_ref().and_then(Pending::poll)
+        } else {
+            None
+        };
+        if let Some(result) = focus_result {
+            ptt_pending = None;
+            let accepted = result.ok().and_then(|ticket| {
+                if active
+                    && !ptt_blocked
+                    && !retry
+                    && ticket.alive()
+                    && crate::hotkey::foreground_is(ticket.hwnd())
+                    && voice
+                        .press_for_window(&c.shortcut, Some(ticket.hwnd()))
+                        .is_ok()
+                {
+                    return Some(ticket);
+                }
+                None
+            });
+            if let Some(ticket) = accepted {
+                ptt_ticket = Some(ticket);
+                if !sink.push_ptt(&vec![0.; 48 * c.delay as usize]) || !sink.push_ptt(&ptt_audio) {
+                    ptt_ticket = None;
+                    ptt_blocked = true;
+                    sink.clear();
+                    retry = !voice.release();
+                    s.lock().unwrap().key = "SayHand 音频缓冲不足，本次取消".into();
+                } else {
+                    s.lock().unwrap().key = "SayHand 已就绪 · 快捷键已按下".into();
+                }
+            } else {
+                ptt_blocked = true;
+                // press_for_window may have partially sent the combination.
                 retry = !voice.release();
+                sink.clear();
+                s.lock().unwrap().key = "SayHand 未就绪或焦点已变化，本次取消".into();
+            }
+            ptt_audio.clear();
+        }
+        if ptt_ticket
+            .as_ref()
+            .is_some_and(|ticket| !ticket.alive() || !crate::hotkey::foreground_is(ticket.hwnd()))
+        {
+            ptt_ticket = None; // CANCEL before releasing the IME key.
+            ptt_blocked = true;
+            sink.clear();
+            retry = !voice.release();
+            s.lock().unwrap().key = "SayHand 连接或焦点丢失，本次取消".into();
+        }
+        if let Some(t) = release_at {
+            if now >= t
+                && (!sink.pending()
+                    || now.duration_since(t) > crate::sayhand_ptt::drain_limit(ptt_enabled))
+            {
+                release_at = None;
+                let drained = !sink.pending();
+                // If the bounded drain limit expires, abort rather than submit truncated speech.
+                if ptt_ticket.is_some() && (!drained || sink.failed() || !link.alive()) {
+                    ptt_ticket = None;
+                    sink.clear();
+                    s.lock().unwrap().key = "SayHand 音频尚未排空或设备断开，本次取消".into();
+                }
+                retry = !voice.release();
+                if let Some(ticket) = ptt_ticket.take() {
+                    let focused = crate::hotkey::foreground_is(ticket.hwnd());
+                    let delivered = ticket.finish(!retry && !ptt_blocked, focused, drained);
+                    s.lock().unwrap().key = if delivered {
+                        "SayHand 已发送松键通知".into()
+                    } else {
+                        "SayHand 松键通知失败，本次取消".into()
+                    };
+                }
                 let mut st = s.lock().unwrap();
                 st.talking = false;
                 st.level = 0.;
@@ -426,10 +522,14 @@ fn session(c: &mut Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String
                 s.lock().unwrap().key = "松键失败，请切回普通窗口并按一下实体键".into()
             }
         }
-        let p = match inbox.recv_timeout(D::from_millis(15)) {
-            Ok(p) => p,
-            Err(RecvTimeoutError::Timeout) => continue,
-            Err(_) => return Err("通知通道关闭".into()),
+        let p = if let Some(packet) = queued {
+            packet
+        } else {
+            match inbox.recv_timeout(D::from_millis(15)) {
+                Ok(p) => p,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(_) => return Err("通知通道关闭".into()),
+            }
         };
         let p = match p {
             Packet::Key(k) | Packet::RawKey(k) if c.hid => {
@@ -495,39 +595,94 @@ fn session(c: &mut Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String
                 st.note = "已连接".into();
             }
             Packet::State(v) if v.first() == Some(&4) && ready && !active => {
+                // A failed/expired physical hold never retries until its up event.
+                if ptt_enabled && ptt_blocked {
+                    continue;
+                }
                 active = true;
                 last = Instant::now();
                 decoder = Decoder::default();
-                if release_at.take().is_none() {
+                let tail = release_at.take().is_some();
+                if !tail || (ptt_enabled && ptt_ticket.is_none()) {
                     started = last;
                     sink.clear();
-                    sink.push(&vec![0.; 48 * c.delay as usize]);
-                    let context = crate::hotkey::context();
-                    let msg = if c.audio_only {
-                        "仅传输音频".into()
-                    } else {
-                        let r = voice.press(&c.shortcut).unwrap_or_else(|e| e);
-                        if c.tap {
-                            retry = !voice.release();
+                    let msg = if ptt_enabled {
+                        ptt_audio.clear();
+                        ptt_pending = match &ptt_mode {
+                            Mode::Enabled(config) if !c.audio_only && !c.tap && !retry => {
+                                Pending::start(config).ok()
+                            }
+                            _ => None,
+                        };
+                        ptt_blocked = ptt_pending.is_none();
+                        if ptt_blocked {
+                            "SayHand 联动不可用或模式不兼容，本次取消".into()
+                        } else {
+                            "等待 SayHand 确认焦点…".into()
                         }
-                        r
+                    } else {
+                        sink.push(&vec![0.; 48 * c.delay as usize]);
+                        let context = crate::hotkey::context();
+                        let msg = if c.audio_only {
+                            "仅传输音频".into()
+                        } else {
+                            let r = voice.press(&c.shortcut).unwrap_or_else(|e| e);
+                            if c.tap {
+                                retry = !voice.release();
+                            }
+                            r
+                        };
+                        format!("{context} · {msg}")
                     };
                     let mut st = s.lock().unwrap();
                     st.talking = true;
                     st.frames = 0;
                     st.count += 1;
-                    st.key = format!("{context} · {msg}");
+                    st.key = msg;
                 }
             }
             Packet::Audio(v) if active && v.len() == 128 => {
                 last = Instant::now();
                 let (pcm, level) = decoder.decode(&v, c.gain, c.agc);
-                sink.push(&pcm);
+                if !ptt_enabled {
+                    sink.push(&pcm);
+                } else if ptt_pending.is_some() {
+                    if ptt_audio.len() + pcm.len() <= 72000 {
+                        ptt_audio.extend_from_slice(&pcm);
+                    } else {
+                        ptt_pending = None;
+                        ptt_audio.clear();
+                        ptt_blocked = true;
+                        s.lock().unwrap().key = "SayHand 等待过久，本次取消".into();
+                    }
+                } else if ptt_ticket.is_some() && !sink.push_ptt(&pcm) {
+                    ptt_ticket = None;
+                    ptt_blocked = true;
+                    sink.clear();
+                    retry = !voice.release();
+                    s.lock().unwrap().key = "SayHand 音频缓冲不足，本次取消".into();
+                }
                 let mut st = s.lock().unwrap();
-                st.level = level;
+                st.level = if ptt_enabled && ptt_blocked {
+                    0.
+                } else {
+                    level
+                };
                 st.frames += 1;
             }
-            Packet::State(v) if matches!(v.first(), Some(0 | 12)) && active => {
+            Packet::State(v)
+                if matches!(v.first(), Some(0 | 12))
+                    && (active || (ptt_enabled && ptt_blocked)) =>
+            {
+                if ptt_enabled {
+                    // A release during handshake must not create an IME keydown later.
+                    if ptt_pending.take().is_some() {
+                        ptt_audio.clear();
+                        sink.clear();
+                        s.lock().unwrap().key = "SayHand 尚未就绪就松键，本次取消".into();
+                    }
+                    ptt_blocked = false;
+                }
                 active = false;
                 release_at = Some(Instant::now() + D::from_millis(120));
             }

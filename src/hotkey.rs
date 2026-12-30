@@ -156,6 +156,9 @@ pub fn elevated(pid: u32) -> Option<bool> {
         (ok != 0).then_some(e.TokenIsElevated != 0)
     }
 }
+pub fn foreground_is(hwnd: usize) -> bool {
+    hwnd != 0 && unsafe { GetForegroundWindow() as usize == hwnd }
+}
 fn foreground() -> u32 {
     unsafe {
         let mut id = 0;
@@ -241,6 +244,9 @@ impl Held {
         }
     }
     pub fn press(&mut self, s: &str) -> Result<String, String> {
+        self.press_for_window(s, None)
+    }
+    pub fn press_for_window(&mut self, s: &str, expected: Option<usize>) -> Result<String, String> {
         let v = parse(s)?;
         if !self.0.is_empty() {
             return Err("上一组快捷键尚未释放".into());
@@ -253,6 +259,9 @@ impl Held {
         }
         let target = foreground();
         let higher = elevated(target) == Some(true) && elevated(std::process::id()) == Some(false);
+        if expected.is_some_and(|hwnd| !foreground_is(hwnd)) {
+            return Err("SayHand 已失去焦点，本次取消".into());
+        }
         let n = send(&v, false);
         self.0.extend_from_slice(&v[..n]);
         if n != v.len() {

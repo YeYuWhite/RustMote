@@ -119,3 +119,26 @@
 配置在 `%LOCALAPPDATA%\RustMote\config.json`，含设备地址，不要上传。启动和连接记录在同目录 `startup.log`。退出后运行 `.\RustMote.exe --diagnostics` 可启用额外遥控器按键诊断和 `status.log`。分享前请脱敏。程序会检查本机 `127.0.0.1:8787` 以避免旧客户端冲突，不保存录音或听写文字。输入法可能使用云服务，请查阅其隐私政策。
 
 协议和音频处理参考 [VibeMote](https://github.com/Tilkmilk/vibe-mote)，保留原 [MIT 许可](LICENSE)。独立项目，非 Google 官方产品。
+
+### Optional SayHand push-to-talk bridge
+
+Normal launches (both environment variables absent) retain the original behavior.
+A missing or invalid variable in a partially configured launch cancels voice input.
+A paired local launcher may set `SAYHAND_RUSTMOTE_KEY` (64 lowercase hexadecimal
+characters, fresh per launch) and `SAYHAND_RUSTMOTE_PORT` (1–65535). Both
+programs must use the same token/port. No token is stored in RustMote's settings
+or diagnostics. The bridge connects only to IPv4 loopback.
+
+For physical ATVV voice presses, RustMote asks SayHand to focus its dedicated
+editor first. Only an authenticated READY and a matching current foreground
+window allow its configured held shortcut to be pressed. Bluetooth/audio
+notifications continue during the bounded 1.5-second handshake. Buffered audio
+and the existing silence lead-in are released only after success, and the
+existing 120 ms release delay is retained. The opt-in maximum drain is 1800 ms
+to compensate for up to 1500 ms of buffered handshake audio (ordinary mode
+retains its 550 ms limit). If the editor
+loses focus, a connection fails, the shortcut cannot be released, or audio
+cannot drain in time, the command is canceled rather than submitted. Neither
+tap nor audio-only mode can use this opt-in bridge. It does not change VB-CABLE,
+gain, mappings, or persistent settings. The peer must independently validate
+focus, composition completion, and user authorization before submitting text.
