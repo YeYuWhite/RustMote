@@ -518,7 +518,6 @@ pub struct App {
     audio_panel: AudioPanel,
     held_mods: String,
     capture: Option<(usize, std::time::Instant, Rect)>,
-    login: std::io::Result<bool>,
     status: Status,
     poll: std::time::Instant,
     c: Config,
@@ -589,7 +588,6 @@ impl App {
         let c = Config::read();
         style(ctx, &c);
         Self {
-            login: crate::startup::enabled(),
             audio_panel: AudioPanel::default(),
 
             held_mods: String::new(),
@@ -850,6 +848,61 @@ impl App {
             );
         });
         card(ui, |ui| {
+            title(ui, "第二语音按键（实验）");
+            let suggested = self
+                .c
+                .maps
+                .iter()
+                .position(|v| v.trim().eq_ignore_ascii_case("F24"))
+                .unwrap_or(5);
+            let mut selected = self
+                .c
+                .alt_button
+                .filter(|i| *i < BUTTONS.len())
+                .unwrap_or(suggested);
+            let mut enabled = self.c.alt_button.is_some();
+            ui.checkbox(&mut enabled, "启用第二语音按键");
+            ui.add_enabled_ui(enabled, |ui| {
+                ComboBox::from_id_salt("alt_ptt_button")
+                    .selected_text(BUTTONS[selected].0)
+                    .show_ui(ui, |ui| {
+                        for (i, (name, _)) in BUTTONS.iter().enumerate() {
+                            let caption = if self.c.maps[i].trim().eq_ignore_ascii_case("F24") {
+                                format!("{name}（当前映射F24）")
+                            } else {
+                                (*name).to_owned()
+                            };
+                            ui.selectable_value(&mut selected, i, caption);
+                        }
+                    });
+            });
+            self.c.alt_button = enabled.then_some(selected);
+            if self.c.alt_button.is_some() {
+                ui.label("首次按下再松开用于确认释放报告，不开麦；下一次按住才开麦。");
+                ui.checkbox(&mut self.c.hid, "启用实体键映射（第二语音键必需）");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.c.alt_capture, true, "Capture (0C01)");
+                    ui.selectable_value(&mut self.c.alt_capture, false, "Playback (0C00)");
+                });
+                ui.checkbox(&mut self.c.alt_verify_only, "仅验证麦克风（不发送快捷键）");
+                ui.add_enabled(
+                    !self.c.alt_verify_only,
+                    TextEdit::singleline(&mut self.c.alt_shortcut)
+                        .hint_text("F13–F24，默认F24")
+                        .desired_width(160.),
+                );
+                ui.label("仅按住说话；所选实体键普通映射暂停。第二键开麦预留至少300ms；固件可能不支持主动开麦，不会自动重试。");
+                if !self.c.alt_verify_only {
+                    ui.label("仅在演示模式先试；异常断连时其他程序可能把松键解释为提交。");
+                }
+                ui.separator();
+                sub(
+                    ui,
+                    format!("最近状态：{} · {} 帧", self.status.key, self.status.frames),
+                );
+            }
+        });
+        card(ui, |ui| {
             self.audio_panel
                 .show(ui, &mut self.c.output, &self.saved.output)
         });
@@ -869,31 +922,8 @@ impl App {
             );
         });
         card(ui, |ui| {
-            match &self.login {
-                Ok(on) => {
-                    let mut checked = *on;
-                    if ui
-                        .checkbox(&mut checked, "登录 Windows 后在后台运行（立即生效）")
-                        .on_hover_text("仅对当前用户生效，不需要管理员权限")
-                        .changed()
-                    {
-                        match crate::startup::set(checked) {
-                            Ok(v) => self.login = Ok(v),
-                            Err(e) => self.notice = format!("启动项设置失败：{e}"),
-                        }
-                    }
-                }
-                Err(e) => {
-                    ui.label(format!("无法读取启动项：{e}"));
-                }
-            }
-            ui.checkbox(&mut self.c.auto, "后台启动后自动连接");
-            if ui.button("添加到开始菜单").clicked() {
-                self.notice = match crate::startup::shortcut() {
-                    Ok(()) => "已添加，可在开始菜单搜索 RustMote".into(),
-                    Err(e) => e.to_string(),
-                };
-            }
+            ui.label("独立预览版不修改原版登录启动项或开始菜单。");
+            ui.checkbox(&mut self.c.auto, "预览后台启动后自动连接");
             sub(ui, "关闭设置后后台继续运行。再次打开 RustMote 即可设置。");
         });
     }
@@ -1017,6 +1047,16 @@ impl App {
         });
         card(ui, |ui| {
             for (i, (name, _)) in BUTTONS.iter().enumerate() {
+                if self.c.alt_button == Some(i) {
+                    if self.capture.is_some_and(|(row, _, _)| row == i) {
+                        self.capture = None;
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label(*name);
+                        ui.label("由第二语音按键暂时替换（原映射保留）");
+                    });
+                    continue;
+                }
                 let key = &mut self.c.maps[i];
                 ui.horizontal(|ui| {
                     ui.add_sized(

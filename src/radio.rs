@@ -240,6 +240,8 @@ pub struct Link {
     svc: GattDeviceService,
     session: GattSession,
     subs: Vec<Sub>,
+    ctrl: GattCharacteristic,
+    host_open: std::cell::Cell<bool>,
     _hid: Option<Hid>,
     _consumer: Option<crate::consumer::Consumer>,
     pub hid_note: String,
@@ -247,6 +249,9 @@ pub struct Link {
 }
 impl Drop for Link {
     fn drop(&mut self) {
+        if self.host_open.get() {
+            let _ = self.mic_close();
+        }
         self.subs.clear();
         let _ = self.svc.Close();
         let _ = self.session.SetMaintainConnection(false);
@@ -255,6 +260,39 @@ impl Drop for Link {
     }
 }
 impl Link {
+    fn command(&self, bytes: &[u8]) -> Result<()> {
+        let writer = DataWriter::new()?;
+        writer.WriteBytes(bytes)?;
+        let op = self.ctrl.WriteValueWithOptionAsync(
+            &writer.DetachBuffer()?,
+            GattWriteOption::WriteWithoutResponse,
+        )?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(750);
+        // WinRT Started==0. Do not indefinitely block the key-release watchdog.
+        while op.Status()?.0 == 0 {
+            if std::time::Instant::now() >= deadline {
+                let _ = op.Cancel();
+                return Err(Error::new(
+                    windows::core::HRESULT(0x800705B4u32 as i32),
+                    "ATVV control write timed out",
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        success(op.GetResults()?)
+    }
+    pub fn mic_open(&self, capture: bool) -> Result<()> {
+        // Mark before sending: even an inconclusive write needs best-effort close.
+        self.host_open.set(true);
+        self.command(&[0x0C, u8::from(capture)])
+    }
+    pub fn mic_close(&self) -> Result<()> {
+        let result = self.command(&[0x0D, 0x00]);
+        if result.is_ok() {
+            self.host_open.set(false);
+        }
+        result
+    }
     pub fn alive(&self) -> bool {
         self.dev.ConnectionStatus() == Ok(BluetoothConnectionStatus::Connected)
     }
@@ -311,6 +349,8 @@ impl Link {
             svc,
             session,
             subs: vec![audio, status],
+            ctrl,
+            host_open: std::cell::Cell::new(false),
             _hid: extra,
             _consumer: consumer,
             hid_note: note,

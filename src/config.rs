@@ -21,6 +21,10 @@ pub struct Config {
     pub block_home: bool,
     pub block_media: bool,
     pub audio_only: bool,
+    pub alt_button: Option<usize>,
+    pub alt_shortcut: String,
+    pub alt_capture: bool,
+    pub alt_verify_only: bool,
 }
 fn maps<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[String; 14], D::Error> {
     let v = Vec::<String>::deserialize(d)?;
@@ -50,6 +54,10 @@ impl Default for Config {
             maps: Default::default(),
             hold: std::array::from_fn(|i| i != 6),
             audio_only: false,
+            alt_button: None,
+            alt_shortcut: "F24".into(),
+            alt_capture: true,
+            alt_verify_only: true,
         }
     }
 }
@@ -66,7 +74,7 @@ pub fn addr(s: &str) -> Result<u64, String> {
 }
 pub fn path() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA"))
-        .join("RustMote/config.json")
+        .join("RustMote-ExtraVoicePreview/config.json")
 }
 impl Config {
     pub fn usage(&self, code: u16) -> u16 {
@@ -113,6 +121,23 @@ impl Config {
         addr(&self.address)?;
         if !self.audio_only {
             crate::hotkey::parse(&self.shortcut)?;
+        }
+        if let Some(i) = self.alt_button {
+            if i >= crate::radio::BUTTONS.len() || !self.hid {
+                return Err("第二语音键需要启用按键映射并选择有效实体键".into());
+            }
+            if !crate::alt_ptt::safe_output(&self.alt_shortcut)
+                || crate::hotkey::parse(&self.alt_shortcut).is_err()
+            {
+                return Err("第二语音输出仅支持单个 F13–F24".into());
+            }
+            if !self.alt_verify_only
+                && !self.audio_only
+                && crate::hotkey::parse(&self.shortcut).ok()
+                    == crate::hotkey::parse(&self.alt_shortcut).ok()
+            {
+                return Err("两个语音快捷键不能相同".into());
+            }
         }
         if !(0.25..=10.).contains(&self.gain) || self.delay > 600 {
             return Err("增益或缓冲超出范围".into());

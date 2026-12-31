@@ -332,8 +332,12 @@ fn mapped_keys(c: &crate::config::Config) -> impl Iterator<Item = (&'static str,
     crate::radio::BUTTONS
         .iter()
         .zip(&c.maps)
-        .filter_map(|(&(label, usage), binding)| {
-            if !c.hid || binding.trim().is_empty() || (usage != 0x223 && !c.block_media) {
+        .enumerate()
+        .filter_map(|(i, (&(label, usage), binding))| {
+            if !c.hid
+                || (binding.trim().is_empty() && c.alt_button != Some(i))
+                || (usage != 0x223 && !c.block_media)
+            {
                 return None;
             }
             default_key(usage, c.block_home).map(|vk| (label, vk))
@@ -382,6 +386,11 @@ impl Guards {
             status.push_str(&format!("  未拦截：{}", failed.join("、")))
         }
         status
+    }
+    pub fn safe_alt(&self, usage: u16) -> bool {
+        // For OS-visible media/Home keys require the user's existing interception
+        // setting and successful binding, never silently change OS behavior.
+        default_key(usage, true).is_none() || self.covers(usage)
     }
     pub fn covers(&self, usage: u16) -> bool {
         default_key(usage, true).is_some_and(|vk| self.keys.contains(&vk))
@@ -552,5 +561,96 @@ mod tests {
         for s in ["", "+", "A+B", "F25", "CTRL+?", "Win+"] {
             assert!(parse(s).is_err())
         }
+    }
+}
+
+// Cancellation is only for the exact newly-created SayHand input window
+// associated with this explicit optional F-key session. Never send global Esc.
+pub struct DraftTarget {
+    before: windows_sys::Win32::Foundation::HWND,
+    target: Option<(windows_sys::Win32::Foundation::HWND, u32, u32)>,
+    born: std::time::Instant,
+}
+impl DraftTarget {
+    pub fn new() -> Self {
+        Self {
+            before: unsafe { FindWindowW(windows_sys::w!("sayhand line"), std::ptr::null()) },
+            target: None,
+            born: std::time::Instant::now(),
+        }
+    }
+    pub fn can_start(&self) -> bool {
+        self.before.is_null()
+    }
+    fn identify(h: windows_sys::Win32::Foundation::HWND) -> Option<(u32, u32)> {
+        unsafe {
+            if h.is_null() || GetForegroundWindow() != h {
+                return None;
+            }
+            let mut class = [0u16; 64];
+            let n = GetClassNameW(h, class.as_mut_ptr(), class.len() as i32);
+            if n <= 0
+                || String::from_utf16_lossy(&class[..n as usize]) != "sayhand line"
+                || FindWindowExW(
+                    h,
+                    std::ptr::null_mut(),
+                    windows_sys::w!("EDIT"),
+                    std::ptr::null(),
+                )
+                .is_null()
+            {
+                return None;
+            }
+            let mut pid = 0;
+            let tid = GetWindowThreadProcessId(h, &mut pid);
+            if tid == 0 || pid == 0 {
+                return None;
+            }
+            let proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if proc.is_null() {
+                return None;
+            }
+            let mut name = [0u16; 1024];
+            let mut len = name.len() as u32;
+            let ok = QueryFullProcessImageNameW(proc, 0, name.as_mut_ptr(), &mut len);
+            CloseHandle(proc);
+            if ok == 0
+                || !std::path::Path::new(&String::from_utf16_lossy(&name[..len as usize]))
+                    .file_name()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("sayhand.exe"))
+            {
+                return None;
+            }
+            Some((tid, pid))
+        }
+    }
+    pub fn observe(&mut self) {
+        if self.target.is_some()
+            || !self.before.is_null()
+            || self.born.elapsed() > std::time::Duration::from_millis(1500)
+        {
+            return;
+        }
+        let h = unsafe { GetForegroundWindow() };
+        if let Some((tid, pid)) = Self::identify(h) {
+            self.target = Some((h, tid, pid));
+        }
+    }
+    pub fn cancel(&mut self) -> bool {
+        self.observe();
+        let Some((h, tid, pid)) = self.target.take() else {
+            return false;
+        };
+        if Self::identify(h) != Some((tid, pid)) {
+            return false;
+        }
+        if unsafe { PostThreadMessageW(tid, WM_QUIT, 0, 0) } == 0 {
+            return false;
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
+        while unsafe { IsWindow(h) } != 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        unsafe { IsWindow(h) == 0 }
     }
 }

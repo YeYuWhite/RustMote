@@ -1,7 +1,8 @@
 use crate::{
+    alt_ptt::{Action, Alt, Phase},
     audio::{Decoder, Sink},
     config::{addr, Config},
-    hotkey::Held,
+    hotkey::{DraftTarget, Held},
     radio::{self, Apartment, Link, Packet, BUTTONS},
 };
 use std::{
@@ -237,7 +238,13 @@ fn switch_navigation() {
     assert!(!switch_binding(&c));
 }
 fn same_transport(current: &Config, next: &Config) -> bool {
-    current.address == next.address && current.hid == next.hid && current.output == next.output
+    current.address == next.address
+        && current.hid == next.hid
+        && current.output == next.output
+        && current.alt_button == next.alt_button
+        && current.alt_shortcut == next.alt_shortcut
+        && current.alt_capture == next.alt_capture
+        && current.alt_verify_only == next.alt_verify_only
 }
 #[test]
 fn settings_do_not_reconnect_transport() {
@@ -256,6 +263,76 @@ fn settings_do_not_reconnect_transport() {
     next.address = "123456789abc".into();
     assert!(!same_transport(&c, &next));
 }
+// Own only the optional second shortcut. On any non-normal exit, first
+// request cancellation from the precise new SayHand EDIT thread, if identified.
+#[derive(Default)]
+struct AltVoice {
+    key: Held,
+    target: Option<DraftTarget>,
+    sent: bool,
+    tail: Option<Instant>,
+}
+impl AltVoice {
+    fn start(&mut self, c: &Config) -> Result<(), String> {
+        if self.sent {
+            return Err("第二语音键尚未释放".into());
+        }
+        if c.alt_verify_only {
+            return Ok(());
+        }
+        let target = DraftTarget::new();
+        if !target.can_start() {
+            return Err("已有 SayHand 草稿，第二语音不发送快捷键".into());
+        }
+        self.key.press(&c.alt_shortcut)?;
+        self.sent = true;
+        self.target = Some(target);
+        Ok(())
+    }
+    fn observe(&mut self) {
+        if let Some(t) = &mut self.target {
+            t.observe();
+        }
+    }
+    fn release(&mut self) -> bool {
+        if self.sent && !self.key.release() {
+            return false;
+        }
+        self.sent = false;
+        self.target = None;
+        self.tail = None;
+        true
+    }
+    fn cancel(&mut self) -> bool {
+        self.tail = None;
+        let was_sent = self.sent;
+        let canceled = self.target.as_mut().is_some_and(|t| t.cancel());
+        let release = self.key.release();
+        self.sent = !release;
+        self.target = None;
+        release && (!was_sent || canceled)
+    }
+}
+impl Drop for AltVoice {
+    fn drop(&mut self) {
+        if self.sent {
+            let _ = self.cancel();
+        }
+    }
+}
+fn alt_abort(link: &Link, sink: &Sink, voice: &mut AltVoice, s: &Shared, reason: &str) {
+    sink.clear();
+    let canceled = voice.cancel();
+    let _ = link.mic_close();
+    let mut st = s.lock().unwrap();
+    st.talking = false;
+    st.level = 0.;
+    st.key = if canceled {
+        format!("第二语音已取消：{reason}；请重新连接后再试，确认重新连接前不混用黑麦")
+    } else {
+        format!("第二语音异常：{reason}；无法确认下游取消，请检查草稿并使用演示模式")
+    };
+}
 fn session(c: &mut Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String> {
     let (tx, inbox) = mpsc::sync_channel(128);
     let sink = Sink::open(&c.output)?;
@@ -269,6 +346,9 @@ fn session(c: &mut Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String
         st.note = "正在协商 ATVV…".into();
     }
     let mut voice = Held::default();
+    let mut alt = Alt::new(Instant::now());
+    let mut alt_voice = AltVoice::default();
+    let alt_key = c.alt_button.map(|i| BUTTONS[i].1);
     let mut decoder = Decoder::default();
     let mut held_guard = None;
     let mut button = Held::default();
@@ -306,6 +386,9 @@ fn session(c: &mut Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String
                         && !active
                         && release_at.is_none()
                         && !retry
+                        && !alt.busy()
+                        && alt_voice.tail.is_none()
+                        && !alt_voice.sent
                         && current == 0 =>
                 {
                     if c.maps != next.maps
@@ -328,6 +411,28 @@ fn session(c: &mut Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String
         }
 
         let now = Instant::now();
+        if alt_key.is_some() {
+            alt_voice.observe();
+            if alt.tick(now) == Action::Abort {
+                alt_abort(&link, &sink, &mut alt_voice, s, "等待设备应答/音频超时");
+            }
+            if let Some(t) = alt_voice.tail {
+                if alt.phase == Phase::Idle
+                    && now >= t
+                    && (!sink.pending() || now.duration_since(t) > D::from_millis(550))
+                {
+                    if !alt_voice.release() {
+                        alt.abort(now);
+                        alt_abort(&link, &sink, &mut alt_voice, s, "快捷键释放失败");
+                    } else {
+                        let mut st = s.lock().unwrap();
+                        st.talking = false;
+                        st.level = 0.;
+                        st.key = "第二语音正常结束".into();
+                    }
+                }
+            }
+        }
         if last_check.elapsed() > D::from_millis(700) {
             last_check = now;
             if !link.alive() {
@@ -475,6 +580,159 @@ fn session(c: &mut Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String
             }
             other => other,
         };
+        // Secondary host-initiated stream is mutually exclusive with the
+        // physical black microphone path below. No provisional audio is sent
+        // until a matching host AUDIO_START and a real 128-byte frame arrive.
+        if let Some(selected) = alt_key {
+            let now = Instant::now();
+            match &p {
+                Packet::Key(k) if *k == selected => {
+                    if alt.held() {
+                        continue;
+                    }
+                    let allowed = ready
+                        && !active
+                        && release_at.is_none()
+                        && !retry
+                        && current == 0
+                        && alt_voice.tail.is_none()
+                        && !alt_voice.sent
+                        && guard.safe_alt(selected);
+                    let action = alt.down(now, allowed);
+                    if current != 0 {
+                        let _ = button.release();
+                        current = 0;
+                        pending = None;
+                        held_guard = None;
+                        wheel = None;
+                        switching = false;
+                        queued_steps.clear();
+                        step_until = None;
+                    }
+                    let mut msg = match action {
+                        Action::Probe => "首次校验：现在松开该键，不开麦".to_owned(),
+                        Action::Open => {
+                            if link.mic_open(c.alt_capture).is_err() {
+                                alt.abort(now);
+                                alt_abort(&link, &sink, &mut alt_voice, s, "MIC_OPEN 发送失败");
+                                continue;
+                            }
+                            "第二语音：已请求设备开麦，等待确认".into()
+                        }
+                        _ if alt.phase == Phase::Blocked => {
+                            "第二语音已保护性禁用，请重新连接设备".into()
+                        }
+                        _ if !allowed => "第二语音不可用：请确认已连接、空闲及原生按键拦截".into(),
+                        _ => "第二语音：按住".into(),
+                    };
+                    if !guard.safe_alt(selected) {
+                        msg = "第二语音未开麦：请开启并成功注册此原生按键的拦截".into();
+                    }
+                    s.lock().unwrap().key = msg;
+                    continue;
+                }
+                Packet::Key(k) if *k == 0 && alt.held() => {
+                    source = None;
+                    match alt.up(now) {
+                        Action::Qualified => {
+                            s.lock().unwrap().key = "按住/松开已确认；下次按住才开麦".into()
+                        }
+                        Action::CloseNormal => {
+                            if link.mic_close().is_err() {
+                                alt.abort(now);
+                                alt_abort(&link, &sink, &mut alt_voice, s, "MIC_CLOSE 失败");
+                            } else {
+                                alt_voice.tail = Some(now + D::from_millis(120));
+                                s.lock().unwrap().key = "第二语音已关闭设备流，等待尾音".into();
+                            }
+                        }
+                        Action::Abort => {
+                            alt_abort(&link, &sink, &mut alt_voice, s, "松开前设备未确认")
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+                Packet::Key(k) if *k != 0 && (alt.busy() || alt.phase == Phase::Probe) => {
+                    // Another key is not proof of the selected key's release.
+                    if alt.abort(now) == Action::Abort {
+                        alt_abort(&link, &sink, &mut alt_voice, s, "按键重叠");
+                    }
+                    continue;
+                }
+                Packet::State(v) if v.first() == Some(&4) && ready => {
+                    match alt.start(v, now) {
+                        Action::Black if !alt_voice.sent && alt_voice.tail.is_none() => {} // original path below
+                        Action::Abort => {
+                            alt_abort(&link, &sink, &mut alt_voice, s, "物理麦克风或设备状态冲突");
+                            continue;
+                        }
+                        Action::CloseLate => {
+                            let _ = link.mic_close();
+                            continue;
+                        }
+                        _ => continue,
+                    }
+                }
+                Packet::State(v) if v.first() == Some(&0x0C) && alt.busy() => {
+                    alt.abort(now);
+                    alt_abort(&link, &sink, &mut alt_voice, s, "设备拒绝主动开麦");
+                    continue;
+                }
+                Packet::State(v)
+                    if matches!(v.first(), Some(0 | 12))
+                        && (alt.busy()
+                            || alt.phase == Phase::Blocked
+                            || alt_voice.tail.is_some()) =>
+                {
+                    if alt.stop(now) == Action::Abort {
+                        alt_abort(&link, &sink, &mut alt_voice, s, "设备先于实体松键停止");
+                    }
+                    continue;
+                }
+                Packet::Audio(v)
+                    if alt.busy() || alt.phase == Phase::Blocked || alt_voice.tail.is_some() =>
+                {
+                    match alt.frame(v.len(), now) {
+                        Action::Start => {
+                            sink.clear();
+                            decoder = Decoder::default();
+                            if let Err(e) = alt_voice.start(c) {
+                                alt.abort(now);
+                                alt_abort(&link, &sink, &mut alt_voice, s, &e);
+                                continue;
+                            }
+                            sink.push(&vec![0.; 48 * c.delay.max(300) as usize]);
+                            let (pcm, level) = decoder.decode(v, c.gain, c.agc);
+                            sink.push(&pcm);
+                            let mut st = s.lock().unwrap();
+                            st.talking = true;
+                            st.frames = 1;
+                            st.level = level;
+                            st.count += 1;
+                            st.key = if c.alt_verify_only {
+                                "第二语音已收到设备音频（不发快捷键）".into()
+                            } else {
+                                "第二语音已发快捷键，等待输入法（未确认识别）".into()
+                            };
+                        }
+                        Action::Audio => {
+                            let (pcm, level) = decoder.decode(v, c.gain, c.agc);
+                            sink.push(&pcm);
+                            let mut st = s.lock().unwrap();
+                            st.level = level;
+                            st.frames += 1;
+                        }
+                        Action::Abort => {
+                            alt_abort(&link, &sink, &mut alt_voice, s, "音频帧格式改变")
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+        }
         match p {
             Packet::State(v) if v.first() == Some(&11) => {
                 if !caps(&v) {

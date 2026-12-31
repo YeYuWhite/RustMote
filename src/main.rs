@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod alt_ptt;
 mod audio;
 mod config;
 mod consumer;
@@ -41,7 +42,7 @@ fn main() {
 fn run() -> std::io::Result<()> {
     let has = |s: &str| std::env::args().any(|a| a == s);
     if has("--add-shortcut") {
-        return startup::shortcut();
+        return Err(std::io::Error::other("独立预览版不修改开始菜单"));
     }
     if has("--status") || has("--quit") {
         let quit = has("--quit");
