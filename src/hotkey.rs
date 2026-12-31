@@ -515,55 +515,6 @@ fn held_modifiers() {
     assert_eq!(modifier_masks("win+1"), [MOD_WIN]);
     assert!(modifier_masks("LEFT").is_empty());
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn both_directions_keep_tab_until_release() {
-        TEST_KEYS.with(|events| events.borrow_mut().clear());
-        let mut button = Held(vec![VK_LMENU, VK_TAB], None);
-        for right in [false, true, true] {
-            assert!(button.switch_step(right));
-            assert!(button.finish_step());
-            assert_eq!(button.0, [VK_LMENU, VK_TAB]);
-        }
-        assert!(button.release());
-        TEST_KEYS.with(|events| {
-            assert_eq!(
-                *events.borrow(),
-                [
-                    (VK_LEFT, false),
-                    (VK_LEFT, true),
-                    (VK_RIGHT, false),
-                    (VK_RIGHT, true),
-                    (VK_RIGHT, false),
-                    (VK_RIGHT, true),
-                    (VK_TAB, true),
-                    (VK_LMENU, true)
-                ]
-            )
-        });
-    }
-    #[test]
-    fn axes() {
-        assert_eq!(wheel_code("wheel_left"), Some((MOUSEEVENTF_HWHEEL, -120)));
-        assert_eq!(wheel_code("WHEEL_DOWN"), Some((MOUSEEVENTF_WHEEL, -120)));
-        assert_eq!(wheel_code("ALT+TAB"), None);
-    }
-    #[test]
-    fn duplicates() {
-        assert_eq!(parse("ctrl + LWIN + Win").unwrap(), vec![162, 91]);
-        assert_eq!(parse("win+BACKSLASH").unwrap(), vec![91, 220]);
-        assert_eq!(parse("RAlt").unwrap(), vec![165]);
-    }
-    #[test]
-    fn rejects() {
-        for s in ["", "+", "A+B", "F25", "CTRL+?", "Win+"] {
-            assert!(parse(s).is_err())
-        }
-    }
-}
-
 // Cancellation is only for the exact newly-created SayHand input window
 // associated with this explicit optional F-key session. Never send global Esc.
 pub struct DraftTarget {
@@ -652,5 +603,54 @@ impl DraftTarget {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         unsafe { IsWindow(h) == 0 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn both_directions_keep_tab_until_release() {
+        TEST_KEYS.with(|events| events.borrow_mut().clear());
+        let mut button = Held(vec![VK_LMENU, VK_TAB], None);
+        for right in [false, true, true] {
+            assert!(button.switch_step(right));
+            assert!(button.finish_step());
+            assert_eq!(button.0, [VK_LMENU, VK_TAB]);
+        }
+        assert!(button.release());
+        TEST_KEYS.with(|events| {
+            assert_eq!(
+                *events.borrow(),
+                [
+                    (VK_LEFT, false),
+                    (VK_LEFT, true),
+                    (VK_RIGHT, false),
+                    (VK_RIGHT, true),
+                    (VK_RIGHT, false),
+                    (VK_RIGHT, true),
+                    (VK_TAB, true),
+                    (VK_LMENU, true)
+                ]
+            )
+        });
+    }
+    #[test]
+    fn axes() {
+        assert_eq!(wheel_code("wheel_left"), Some((MOUSEEVENTF_HWHEEL, -120)));
+        assert_eq!(wheel_code("WHEEL_DOWN"), Some((MOUSEEVENTF_WHEEL, -120)));
+        assert_eq!(wheel_code("ALT+TAB"), None);
+    }
+    #[test]
+    fn duplicates() {
+        assert_eq!(parse("ctrl + LWIN + Win").unwrap(), vec![162, 91]);
+        assert_eq!(parse("win+BACKSLASH").unwrap(), vec![91, 220]);
+        assert_eq!(parse("RAlt").unwrap(), vec![165]);
+    }
+    #[test]
+    fn rejects() {
+        for s in ["", "+", "A+B", "F25", "CTRL+?", "Win+"] {
+            assert!(parse(s).is_err())
+        }
     }
 }
