@@ -21,6 +21,8 @@ pub struct Config {
     pub block_home: bool,
     pub block_media: bool,
     pub audio_only: bool,
+    pub sayhand_priority: bool,
+    pub sayhand_path: String,
 }
 fn maps<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[String; 14], D::Error> {
     let v = Vec::<String>::deserialize(d)?;
@@ -50,6 +52,8 @@ impl Default for Config {
             maps: Default::default(),
             hold: std::array::from_fn(|i| i != 6),
             audio_only: false,
+            sayhand_priority: false,
+            sayhand_path: String::new(),
         }
     }
 }
@@ -66,7 +70,7 @@ pub fn addr(s: &str) -> Result<u64, String> {
 }
 pub fn path() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA"))
-        .join("RustMote/config.json")
+        .join("RustMote-SayHandPriorityPreview/config.json")
 }
 impl Config {
     pub fn usage(&self, code: u16) -> u16 {

@@ -518,7 +518,6 @@ pub struct App {
     audio_panel: AudioPanel,
     held_mods: String,
     capture: Option<(usize, std::time::Instant, Rect)>,
-    login: std::io::Result<bool>,
     status: Status,
     poll: std::time::Instant,
     c: Config,
@@ -589,7 +588,6 @@ impl App {
         let c = Config::read();
         style(ctx, &c);
         Self {
-            login: crate::startup::enabled(),
             audio_panel: AudioPanel::default(),
 
             held_mods: String::new(),
@@ -850,6 +848,17 @@ impl App {
             );
         });
         card(ui, |ui| {
+            ui.checkbox(&mut self.c.sayhand_priority, "SayHand 运行时优先");
+            if self.c.sayhand_priority {
+                ui.label("仅当指定 SayHand 正在运行且已启用 F24 语音键时，黑色麦克风键按住发送 F24；否则保持原快捷键。");
+                ui.add(
+                    TextEdit::singleline(&mut self.c.sayhand_path)
+                        .desired_width(500.)
+                        .hint_text("已信任的 SayHand.exe 完整路径"),
+                );
+            }
+        });
+        card(ui, |ui| {
             self.audio_panel
                 .show(ui, &mut self.c.output, &self.saved.output)
         });
@@ -869,31 +878,8 @@ impl App {
             );
         });
         card(ui, |ui| {
-            match &self.login {
-                Ok(on) => {
-                    let mut checked = *on;
-                    if ui
-                        .checkbox(&mut checked, "登录 Windows 后在后台运行（立即生效）")
-                        .on_hover_text("仅对当前用户生效，不需要管理员权限")
-                        .changed()
-                    {
-                        match crate::startup::set(checked) {
-                            Ok(v) => self.login = Ok(v),
-                            Err(e) => self.notice = format!("启动项设置失败：{e}"),
-                        }
-                    }
-                }
-                Err(e) => {
-                    ui.label(format!("无法读取启动项：{e}"));
-                }
-            }
-            ui.checkbox(&mut self.c.auto, "后台启动后自动连接");
-            if ui.button("添加到开始菜单").clicked() {
-                self.notice = match crate::startup::shortcut() {
-                    Ok(()) => "已添加，可在开始菜单搜索 RustMote".into(),
-                    Err(e) => e.to_string(),
-                };
-            }
+            ui.label("独立预览版不修改原版登录启动项或开始菜单。");
+            ui.checkbox(&mut self.c.auto, "预览后台启动后自动连接");
             sub(ui, "关闭设置后后台继续运行。再次打开 RustMote 即可设置。");
         });
     }

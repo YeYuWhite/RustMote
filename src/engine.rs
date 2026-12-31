@@ -503,14 +503,29 @@ fn session(c: &mut Config, rx: &Receiver<Cmd>, s: &Shared) -> Result<Cmd, String
                     sink.clear();
                     sink.push(&vec![0.; 48 * c.delay as usize]);
                     let context = crate::hotkey::context();
-                    let msg = if c.audio_only {
-                        "仅传输音频".into()
-                    } else {
-                        let r = voice.press(&c.shortcut).unwrap_or_else(|e| e);
-                        if c.tap {
+                    // Decide exactly once at the unchanged physical voice START
+                    // site, and never re-select for audio frames, tail or release.
+                    let route = crate::sayhand_priority::choose(
+                        c.audio_only,
+                        c.sayhand_priority,
+                        &c.shortcut,
+                        c.tap,
+                        || crate::sayhand_priority::trusted(&c.sayhand_path),
+                    );
+                    let msg = if let Some(key) = route.key.as_deref() {
+                        let r = voice.press(key).unwrap_or_else(|e| e);
+                        if route.tap {
                             retry = !voice.release();
                         }
-                        r
+                        if route.priority {
+                            format!("SayHand 优先 · F24 · {r}")
+                        } else if c.sayhand_priority {
+                            format!("SayHand 未匹配 · 原快捷键 · {r}")
+                        } else {
+                            r
+                        }
+                    } else {
+                        "仅传输音频".into()
                     };
                     let mut st = s.lock().unwrap();
                     st.talking = true;

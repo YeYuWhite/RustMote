@@ -7,6 +7,7 @@ mod engine;
 mod hotkey;
 mod ipc;
 mod radio;
+mod sayhand_priority;
 mod startup;
 mod ui;
 use eframe::egui;
@@ -41,7 +42,27 @@ fn main() {
 fn run() -> std::io::Result<()> {
     let has = |s: &str| std::env::args().any(|a| a == s);
     if has("--add-shortcut") {
-        return startup::shortcut();
+        return Err(std::io::Error::other("独立预览版不修改原版开始菜单"));
+    }
+    // Read-only routing diagnostic: deliberately before any IPC, audio or BLE.
+    if has("--route-check") {
+        let c = config::Config::read();
+        let route =
+            sayhand_priority::choose(c.audio_only, c.sayhand_priority, &c.shortcut, c.tap, || {
+                sayhand_priority::trusted(&c.sayhand_path)
+            });
+        let selected = if route.key.is_none() {
+            "audio-only"
+        } else if route.priority {
+            "sayhand-f24"
+        } else {
+            "original"
+        };
+        println!(
+            "route={} priority_enabled={} hold={}",
+            selected, c.sayhand_priority, !route.tap
+        );
+        return Ok(());
     }
     if has("--status") || has("--quit") {
         let quit = has("--quit");
